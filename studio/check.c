@@ -197,7 +197,8 @@ int main(void) {
     Status s={.charging=true,.role=2};
     assert(!reportsCharging(&s));
     s.role=0; assert(!reportsCharging(&s));
-    s.role=1; assert(reportsCharging(&s));
+    s.role=1; assert(!reportsCharging(&s)); // raw bit can be stale
+    s.gain=true; assert(reportsCharging(&s));
     s.power_rc=1; assert(!reportsCharging(&s));
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));

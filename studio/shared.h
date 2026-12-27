@@ -25,7 +25,7 @@ static inline const char *stageName(unsigned n) {
 }
 // The raw charge bit also stayed set while unplugged. Require input power.
 static inline bool reportsCharging(const Status *s) {
-    return !s->power_rc && !s->battery_rc && s->role==1 && s->charging;
+    return !s->power_rc && !s->battery_rc && s->role==1 && s->charging && s->gain;
 }
 
 static inline int option(const char *path) {

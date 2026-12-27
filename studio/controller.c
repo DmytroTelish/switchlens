@@ -52,8 +52,8 @@ int main(void) {
                 printf("  USB audio interface     %s\n",s.usb_rc?"Unknown":s.stream?"Detected":"Not seen");
                 printf("  Power                   %s\n",s.power_rc?"Unknown":s.role==2?"Switch supplies power":s.role==1?"External power":"Battery");
                 if (s.battery_rc) printf("  Battery                 Unavailable\n");
-                else printf("  Battery                 %u.%u%%   %s%s\n",s.battery/1000,s.battery/100%10,
-                            reportsCharging(&s)?"Charging":"No confirmed charging",reportsCharging(&s) && s.gain?"   Net gain":"");
+                else printf("  Battery                 %u.%u%%   %s\n",s.battery/1000,s.battery/100%10,
+                            reportsCharging(&s)?"Charging, net gain":"No confirmed charging");
                 printf("  Current / last TV time  %02u:%02u:%02u\n",(unsigned)(s.elapsed/3600000),
                        (unsigned)(s.elapsed/60000%60),(unsigned)(s.elapsed/1000%60));
                 printf("\n  %s\n",s.message);

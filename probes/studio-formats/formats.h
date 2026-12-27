@@ -45,7 +45,13 @@ static inline size_t audioLimit(const uint8_t *b,size_t size) {
     static const struct { unsigned pos,num,alt,sub; } interfaces[]={
         {754,2,0,1},{881,3,0,2},{890,3,1,2},{936,4,0,2},{945,4,1,2}
     };
+    size_t cursor=9;
     for (unsigned j=0;j<sizeof(interfaces)/sizeof(*interfaces);j++) {
+        while (cursor<interfaces[j].pos) {
+            unsigned n=b[cursor];
+            if (n<2 || n>interfaces[j].pos-cursor) return size;
+            cursor+=n;
+        }
         const uint8_t *p=b+interfaces[j].pos;
         if (p[0]!=9 || p[1]!=4 || p[2]!=interfaces[j].num || p[3]!=interfaces[j].alt ||
             p[5]!=1 || p[6]!=interfaces[j].sub || p[7]!=32) return size;

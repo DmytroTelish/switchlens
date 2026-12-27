@@ -79,6 +79,7 @@ static void hidTail(void) {
         for (unsigned j=0;j<256;j++) { b[i]=j; (void)speakerLayout(b,sizeof(b)); }
         b[i]=old;
     }
+    b[874]=62;assert(!speakerLayout(b,sizeof(b)));b[874]=7;
     b[983]=9;assert(!speakerLayout(b,sizeof(b)));
 }
 int main(void) {

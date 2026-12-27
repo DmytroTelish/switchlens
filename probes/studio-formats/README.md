@@ -1,21 +1,35 @@
-# Studio Lab 0.2.0
+# Studio Lab 0.3.0
 
-Use with Studio Switch 0.2.2. This version replaces the old manual video
-trial in `switch/StudioLab/StudioLab.nro`. Only the service handles video.
+Use with Studio Switch 0.2.2. Install only `switch/StudioLab/StudioLab.nro`.
+There are no boot changes. Save your game and test with no game running.
 
-While the display is ready, press A once. The app checks that only one
-05ac:1114 device matches and that each USB Audio 2.0 streaming interface
-(3 or 4, configuration 1) is available and idle before opening it. It
-reads the configuration descriptor and available alternate settings,
-then releases each interface. No configuration, alternate setting, volume,
-route, or power changes are requested. No audio stream is opened over USB
-and no microphone samples are collected. The scan can temporarily occupy
-a free interface. Stay in the app and wait for release before sleeping.
-If it halts, exit and disconnect.
+Boot unplugged, wait 30 seconds, open Studio Lab with a wireless controller,
+then connect the display. Wait for Ready. Press **X** once for a direct
+speaker test. Stay in the app until the result appears. Listen for a
+quiet left pulse, then a right pulse. Note the rate, packet count, result
+and what you heard. If it asks you to exit, press + and unplug before
+another attempt. A failed trial might require a reboot.
 
-Y plays two quiet pulses via the default system output. Plus exits.
-Logs go to `switch/StudioLab/formats-NNN.txt`. A PCM playback format
-describes a possible data layout. Only hearing a test confirms sound.
+- **X** temporarily uses two available USB Audio Class 2 interfaces on a
+  single 05ac:1114 display in configuration 1. It reads the current clock on
+  AudioControl 2 and checks the descriptor for stereo packed PCM24. On
+  playback interface 4 it selects alternate 1, checks the active endpoint
+  and clock again, then attempts 600 ms at the existing rate. It closes the
+  endpoint, requests alternate 0 even on a selection error, checks idle and
+  releases the interfaces. Unplug if idle is unconfirmed.
+- **A** retains read-only inspection of available streaming interfaces 3
+  and 4. It makes no alternate setting changes.
+- **Y** plays the default system test for comparison. **+** exits.
 
-See the [field test](../../studio/README.md) and the powered video workflow
-for hardware steps and build checks.
+No microphone samples are read. There are no volume, output route, clock,
+power, display policy or device configuration changes. The app logs to
+`switch/StudioLab/speaker-NNN.txt`. Successful transfers alone cannot
+establish audible playback. This test does not route games through USB.
+
+The [service field test](../../studio/README.md) describes the separate
+powered wake trial. If repeating the speaker test after waking, keep the
+cable attached and wait for Ready first. Never sleep during a transfer.
+
+Build with the studio-speaker workflow. The host tests cover descriptor
+validation, clock ranges, PCM packing, completion checks and the cleanup
+sequence under injected faults. Hardware is required for actual USB timing.

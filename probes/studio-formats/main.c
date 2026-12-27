@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Studio Lab 0.2 uses no DP, TV-policy or power-control commands.
+// Studio Lab 0.3 uses no DP, TV-policy or power-control commands.
 #include "../studio-lab/audio.h"
-#include "formats.h"
+#include "speaker.h"
+#include <malloc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -12,9 +13,11 @@ static unsigned logno,lines;
 static Result host_rc;
 static unsigned opened,alts,outputs,layouts;
 static bool running=true,timeout,logging;
-static const char *message="Press A after the picture returns with input power.";
+static const char *message="When Ready, press X once to test the display speakers.";
 static UsbHsInterface all[24],available[24];
-static uint8_t cache[8192] __attribute__((aligned(4096)));
+enum { CacheSize=8192 };
+static uint8_t *cache;
+static bool uncached;
 static Status last;
 
 uint64_t labNow(void) { return armTicksToNs(armGetSystemTick())/1000000; }
@@ -22,7 +25,7 @@ uint64_t labNow(void) { return armTicksToNs(armGetSystemTick())/1000000; }
 static void openLog(void) {
     for (logno=1;logno<=999;logno++) {
         char name[96];
-        snprintf(name,sizeof(name),"sdmc:/switch/StudioLab/formats-%03u.txt",logno);
+        snprintf(name,sizeof(name),"sdmc:/switch/StudioLab/speaker-%03u.txt",logno);
         int fd=open(name,O_CREAT|O_EXCL|O_WRONLY,0644);
         if (fd<0) { if (errno==EEXIST) continue;break; }
         logfile=fdopen(fd,"w");
@@ -68,6 +71,9 @@ static Candidate describe(const UsbHsInterface *u) {
 
 // Never borrow a session from an active driver. Require one attached
 // Studio Display and an idle AudioStreaming interface in both lists.
+static bool eligible(Candidate c,uint32_t id,unsigned num) {
+    return num==2?speakerInterface(c,id,2):acceptStream(c,id) && c.num==num;
+}
 static UsbHsInterface *findStream(unsigned number,uint32_t *id,bool first) {
     if (!foreground() || host_rc || !logging || timeout || !live()) return NULL;
     UsbHsInterfaceFilter filter={
@@ -87,7 +93,7 @@ static UsbHsInterface *findStream(unsigned number,uint32_t *id,bool first) {
         Candidate c=describe(&all[i]);
         if (c.device!=*id || c.vid!=AppleVendor || c.pid!=StudioProduct) return NULL;
         if (c.num!=number) continue;
-        if (found!=-1 || !acceptStream(c,*id)) return NULL;
+        if (found!=-1 || !eligible(c,*id,number)) return NULL;
         found=i;
     }
     if (found<0) return NULL;
@@ -100,20 +106,22 @@ static UsbHsInterface *findStream(unsigned number,uint32_t *id,bool first) {
         Candidate c=describe(&available[i]);
         if (c.device!=*id || c.vid!=AppleVendor || c.pid!=StudioProduct) return NULL;
         if (c.num!=number) continue;
-        if (result || !availableStream(describe(&all[found]),c)) return NULL;
+        if (result || c.handle<0 || !eligible(c,*id,number)) return NULL;
+        if (number!=2 && !availableStream(describe(&all[found]),c)) return NULL;
         result=&available[i];
     }
     return result;
 }
 
-// libnx usbhs.c commands 5/7 with a finite wait. The ONLY request is
-// standard device-to-host GET_DESCRIPTOR(Configuration 0). No strings.
-static Result fetchConfig(UsbHsClientIfSession *s,u16 bytes) {
-    if (bytes<9 || bytes>sizeof(cache) || timeout) return Skipped;
-    const struct { u8 request_type,request; u16 value,index,length; u64 buffer; }
-        req={0x80,6,0x0200,0,bytes,(u64)cache};
-    memset(cache,0,sizeof(cache));
-    armDCacheFlush(cache,sizeof(cache));
+// Only device-to-host descriptor and UAC2 sampling frequency reads.
+typedef struct { u8 request_type,request; u16 value,index,length; u64 buffer; } ReadRequest;
+static Result fetch(UsbHsClientIfSession *s,u16 bytes,bool clock) {
+    if (!cache || timeout || (clock ? bytes!=4 : (bytes<9 || bytes>CacheSize))) return Skipped;
+    const ReadRequest req=clock ? (ReadRequest){0xa1,1,0x0100,0x2902,4,(u64)cache}
+                                : (ReadRequest){0x80,6,0x0200,0,bytes,(u64)cache};
+    memset(cache,0,CacheSize);
+    if (!uncached) armDCacheFlush(cache,CacheSize);
+    __asm__ volatile ("dsb sy" ::: "memory");
     serviceAssumeDomain(&s->s);
     Result rc=serviceDispatchIn(&s->s,5,req);
     if (rc) return rc;
@@ -125,7 +133,8 @@ static Result fetchConfig(UsbHsClientIfSession *s,u16 bytes) {
                        .buffers={{&r,sizeof(r)}});
     if (rc) { timeout=true;return rc; }
     if (r.res || r.transferredSize!=bytes) return r.res?r.res:Skipped;
-    armDCacheFlush(cache,sizeof(cache));
+    __asm__ volatile ("dsb sy" ::: "memory");
+    if (!uncached) armDCacheFlush(cache,CacheSize);
     return 0;
 }
 
@@ -138,7 +147,7 @@ static void inspect(UsbHsClientIfSession *s,unsigned num) {
     if (rc || it.bInterfaceNumber!=num || it.bAlternateSetting || it.bInterfaceClass!=1 ||
         it.bInterfaceSubClass!=2 || it.bInterfaceProtocol!=32 || !foreground()) return;
     const u16 size=s->inf.config_desc.wTotalLength;
-    rc=fetchConfig(s,size);
+    rc=fetch(s,size,false);
     FormatSet fs={0};
     bool parsed=!rc && parseFormats(cache,size,num,&fs);
     recordLab("get_config rc=%08X bytes=%u parsed=%d",rc,size,parsed);
@@ -197,13 +206,230 @@ static void scan(void) {
         "No eligible free stream. Wait for TV and try A again.";
 }
 
+// X is the only entry point for direct playback. Keep the control and
+// playback handles tied to a single device, including during cleanup.
+static UsbHsClientIfSession control,play;
+static UsbHsClientEpSession ep;
+static struct usb_endpoint_descriptor endpoint;
+static uint32_t speakerID,hz,completed;
+static bool restored,deliveryReady;
+static Step failed;
+static uint8_t packets[QueueDepth][4096] __attribute__((aligned(4096)));
+
+static bool exactEndpoint(struct usb_endpoint_descriptor e) {
+    return e.bLength==7 && e.bDescriptorType==5 && e.bEndpointAddress==2 &&
+           e.bmAttributes==13 && e.wMaxPacketSize==576 && e.bInterval==4;
+}
+static bool playbackInfo(UsbHsInterfaceInfo *info,bool active) {
+    struct usb_interface_descriptor i=info->interface_desc;
+    if (i.bInterfaceNumber!=4 || i.bAlternateSetting!=active || i.bInterfaceClass!=1 ||
+        i.bInterfaceSubClass!=2 || i.bInterfaceProtocol!=32 || i.bNumEndpoints!=active)
+        return false;
+    unsigned count=0;
+    for(unsigned j=0;j<30;j++) {
+        struct usb_endpoint_descriptor e=j<15?info->output_endpoint_descs[j]:info->input_endpoint_descs[j-15];
+        if (!e.bLength) continue;
+        if (!active || !exactEndpoint(e)) return false;
+        endpoint=e;
+        count++;
+    }
+    return count==(unsigned)active;
+}
+
+static bool acquirePair(void) {
+    UsbHsInterface *u=findStream(4,&speakerID,true);
+    if (!u || !foreground() || u->config_desc.wTotalLength!=1116) return false;
+    Result rc=usbHsAcquireUsbIf(&play,u);
+    recordLab("claim playback rc=%08X",rc);
+    if (rc) return false;
+    if (speakerInterface(describe(&play.inf),speakerID,4) && play.inf.config_desc.wTotalLength==1116) {
+        u=findStream(2,&speakerID,false);
+        if (u && foreground() && u->config_desc.wTotalLength==1116) {
+            rc=usbHsAcquireUsbIf(&control,u);
+            recordLab("claim control rc=%08X",rc);
+            if (!rc) {
+                if (speakerInterface(describe(&control.inf),speakerID,2) &&
+                    control.inf.config_desc.wTotalLength==1116) return true;
+                usbHsIfClose(&control);
+            }
+        }
+    }
+    usbHsIfClose(&play);
+    recordLab("pair unavailable, released");
+    return false;
+}
+
+static bool stillHere(void) {
+    if (timeout || !logging || !foreground() || !live()) return false;
+    s32 n=0;
+    Result rc=usbHsQueryAcquiredInterfaces(all,sizeof(all),&n);
+    if (rc || n!=2) { recordLab("acquired rc=%08X count=%d",rc,(int)n); return false; }
+    bool foundControl=false,foundPlayback=false;
+    for (int i=0;i<n;i++) {
+        Candidate c=describe(&all[i]);
+        if (c.device!=speakerID || c.vid!=AppleVendor || c.pid!=StudioProduct ||
+            c.cfg!=1 || c.cls!=1 || c.protocol!=32) return false;
+        if (c.handle==control.ID && c.num==2 && c.sub==1) foundControl=true;
+        if (c.handle==play.ID && c.num==4 && c.sub==2) foundPlayback=true;
+    }
+    return foundControl && foundPlayback;
+}
+
+static bool readLayout(void) {
+    UsbHsInterfaceInfo info={0};
+    Result rc=usbHsIfGetInterface(&play,&info);
+    bool idle=!rc && playbackInfo(&info,false);
+    recordLab("idle rc=%08X exact=%d",rc,idle);
+    if (!idle || !foreground()) return false;
+    rc=usbHsIfGetAlternateInterface(&play,&info,1);
+    bool exact=!rc && playbackInfo(&info,true);
+    recordLab("alt1 rc=%08X exact=%d",rc,exact);
+    if (!exact || !foreground()) return false;
+    rc=fetch(&play,1116,false);
+    if (rc) { recordLab("layout read rc=%08X",rc);return false; }
+    bool ok=speakerLayout(cache,1116);
+    size_t pos=9;
+    while(pos<1116 && cache[pos]>=2 && cache[pos]<=1116-pos &&
+          (cache[pos+1]!=4 || cache[pos]>=9)) pos+=cache[pos];
+    recordLab("layout exact=%d len=%u type=%u total=%u cfg=%u end=%u next_len=%u next_type=%u",ok,
+        cache[0],cache[1],cache[2]+256u*cache[3],cache[5],(unsigned)pos,
+        pos<1116?cache[pos]:0,pos<1115?cache[pos+1]:0);
+    return ok;
+}
+
+static bool clockRead(bool confirm) {
+    // UAC2 GET_CUR sampling frequency for clock entity 0x29, AC interface 2.
+    Result rc=fetch(&control,4,true);
+    unsigned rate=rc?0:cache[0]|(unsigned)cache[1]<<8|(unsigned)cache[2]<<16|(unsigned)cache[3]<<24;
+    recordLab("clock confirm=%d rc=%08X Hz=%u",confirm,rc,rate);
+    if (rc || !rateOK(rate) || (confirm && rate!=hz)) return false;
+    hz=rate;
+    return true;
+}
+
+static bool deliver(void) {
+    Slot slots[QueueDepth]={0};
+    unsigned submitted=0;
+    const uint64_t start=labNow();
+    uint64_t progress=start;
+    while (completed<SpeakerDuration && foreground()) {
+        uint64_t now=labNow();
+        if (now-start>1800 || now-progress>200) break;
+        for (unsigned i=0;i<QueueDepth && submitted<SpeakerDuration;i++) {
+            Slot *s=slots+i;
+            if (s->busy) continue;
+            s->bytes=packetPCM(packets[i],hz,submitted);
+            if (!s->bytes || s->bytes>576) return false;
+            armDCacheFlush(packets[i],4096);
+            s->tag=1+submitted;
+            Result rc=usbHsEpPostBufferAsync(&ep,packets[i],s->bytes,s->tag,&s->id);
+            if (rc) { recordLab("post rc=%08X packet=%u",rc,submitted);return false; }
+            s->busy=true;
+            ++submitted;
+        }
+        Result rc=eventWait(&ep.eventXfer,150000000);
+        if (rc) { recordLab("wait rc=%08X",rc);return false; }
+        eventClear(&ep.eventXfer);
+        UsbHsXferReport r[QueueDepth]={0};
+        u32 count=0;
+        rc=usbHsEpGetXferReport(&ep,r,QueueDepth,&count);
+        if (rc || count>QueueDepth) {
+            recordLab("reports rc=%08X count=%u",rc,count);
+            return false;
+        }
+        for (unsigned i=0;i<count;i++) {
+            if (r[i].res || !completePacket(slots,r[i].xferId,r[i].id,r[i].requestedSize,r[i].transferredSize)) {
+                recordLab("packet mismatch rc=%08X id=%u tag=%llu req=%u done=%u",r[i].res,
+                    r[i].xferId,(unsigned long long)r[i].id,r[i].requestedSize,r[i].transferredSize);
+                return false;
+            }
+            ++completed;
+            progress=labNow();
+        }
+    }
+    return completed==SpeakerDuration;
+}
+
+static bool action(Step s) {
+    UsbHsInterfaceInfo info={0};
+    Result rc=0;
+    bool ok=false;
+    if (s>=Layout && s<=Send && !stillHere()) {
+        if (failed==NoFailure) failed=s;
+        return false;
+    }
+    switch(s) {
+        case Claim: ok=acquirePair();break;
+        case Layout: ok=readLayout();break;
+        case ReadClock: ok=clockRead(false);break;
+        case Select:
+            rc=usbHsIfSetInterface(&play,&info,1);
+            ok=!rc && playbackInfo(&info,true);
+            break;
+        case ActiveCheck:
+            rc=usbHsIfGetInterface(&play,&info);
+            ok=!rc && playbackInfo(&info,true);
+            break;
+        case ConfirmClock: ok=clockRead(true);break;
+        case OpenPlayback:
+            rc=usbHsIfOpenUsbEp(&play,&ep,QueueDepth,576,&endpoint);
+            ok=!rc;
+            deliveryReady=ok && exactEndpoint(ep.desc);
+            break;
+        case Send:
+            ok=deliveryReady && deliver();
+            if (!ok) timeout=true; // Quarantine all slots until process exit.
+            break;
+        case ClosePlayback: usbHsEpClose(&ep);ok=true;break;
+        case Restore:
+            rc=usbHsIfSetInterface(&play,&info,0);
+            ok=!rc;
+            break;
+        case IdleCheck:
+            rc=usbHsIfGetInterface(&play,&info);
+            restored=ok=!rc && playbackInfo(&info,false);
+            if (!restored) timeout=true;
+            break;
+        case Release: usbHsIfClose(&control);usbHsIfClose(&play);ok=true;break;
+        default: return false;
+    }
+    if (!ok && failed==NoFailure) failed=s;
+    recordLab("speaker step=%u rc=%08X ok=%d",s,rc,ok);
+    return ok;
+}
+
+static void speakers(void) {
+    if (timeout || !logging || !foreground() || !live()) {
+        message=timeout?"Exit and unplug before another attempt.":"Wait for Ready before pressing X.";
+        return;
+    }
+    failed=NoFailure;
+    restored=deliveryReady=false;
+    completed=hz=0;
+    recordLab("speaker start");
+    bool ok=speakerTrial(true,action);
+    recordLab("speaker end ok=%d failed=%u hz=%u packets=%u idle=%d halted=%d",ok,failed,hz,completed,restored,timeout);
+    if (timeout) message="Test stopped. Exit with + and unplug.";
+    else if (ok) message="Transfer complete. Idle restored. Did you hear both pulses?";
+    else if (failed==Claim) message="No free playback and clock pair. No audio sent.";
+    else if (failed==Layout) message="Format unverified. No audio sent.";
+    else if (failed==ReadClock) message="Clock unverified. No audio sent.";
+    else message=restored?"Test stopped. Idle restored.":"Test stopped. Exit and unplug.";
+}
+
 int main(void) {
     padConfigureInput(8,HidNpadStyleSet_NpadStandard);
     PadState pad;padInitializeAny(&pad);
     consoleInit(NULL);
     openLog();
+    cache=memalign(4096,CacheSize);
+    if (cache) {
+        Result r=svcSetMemoryAttribute(cache,CacheSize,MemAttr_IsUncached,MemAttr_IsUncached);
+        uncached=!r;
+        recordLab("control pages uncached=%d rc=%08X",uncached,r);
+    }
     host_rc=usbHsInitialize();
-    recordLab("start formats=0.2.0 host=%08X",host_rc);
+    recordLab("start speaker=0.3.0 host=%08X",host_rc);
     AudioCheck audio={.active="Unknown",.output="Unknown",.test="Press Y"};
     uint64_t next=0;
     while (running) {
@@ -211,26 +437,28 @@ int main(void) {
         padUpdate(&pad);
         u64 down=padGetButtonsDown(&pad);
         if (down&(HidNpadButton_Plus|HidNpadButton_Minus)) break;
-        if (down&HidNpadButton_A) scan();
+        if (down&HidNpadButton_X) speakers();
+        else if (down&HidNpadButton_A) scan();
         if (!foreground()) continue;
-        if (!timeout && (down&HidNpadButton_Y)) audio=checkAudio(1);
+        if (!timeout && !(down&HidNpadButton_X) && (down&HidNpadButton_Y)) audio=checkAudio(1);
         if (labNow()>=next || down) {
             bool ready=live();
             recordLab("status ready=%d stage=%u mode=%u match=%u role=%u battery=%u",ready,
                       last.stage,last.mode,last.match,last.role,last.battery);
-            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB audio formats                  0.2.0\x1b[0m\n\n");
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.0\x1b[0m\n\n");
             printf("  Display    %-20s          Service   %s\n",ready?"Ready":"Waiting",stageName(last.stage));
             printf("  Power      %-20s          Battery   %u.%03u%%\n",
                 !ready?"See service status":last.role==1?"Into Switch":"From Switch",
                 last.battery/1000,last.battery%1000);
             printf("  Audio      Output %-12s    %s\n\n",audio.output,audio.test);
-            printf("  Interfaces opened and released    %u\n",opened);
+            printf("  X test     %u Hz        %u of 600 packets returned\n\n",hz,completed);
+            printf("  A scan     Interfaces released   %u\n",opened);
             printf("  Alternate settings               %u\n",alts);
             printf("  Playback endpoint entries        %u\n",outputs);
             printf("  PCM playback formats             %u\n\n",layouts);
             printf("  %s\n\n",logging?message:"Log unavailable. Inspection disabled.");
-            printf("  A  Inspect audio       Y  System tone        +  Save and exit\n\n");
-            printf("  No USB settings changed. Keep this app open during inspection.\n");
+            printf("  X  Speaker test    A  Inspect    Y  System tone    +  Exit\n\n");
+            printf("  Keep connected and stay here until the test finishes.\n");
             consoleUpdate(NULL);
             next=labNow()+2000;
         }
@@ -238,6 +466,8 @@ int main(void) {
     }
     recordLab("end");
     if (!host_rc) usbHsExit();
+    if (cache && !timeout && (!uncached || !svcSetMemoryAttribute(cache,CacheSize,MemAttr_IsUncached,0)))
+        free(cache);
     if (logfile) fclose(logfile);
     consoleExit(NULL);
     return 0;

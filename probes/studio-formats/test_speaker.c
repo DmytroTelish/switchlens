@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <assert.h>
+#include <string.h>
+#include "speaker.h"
+
+static Step fault,logSteps[32];
+static unsigned n;
+static bool action(Step s) {
+    assert(n<32);
+    logSteps[n++]=s;
+    return s!=fault;
+}
+static int indexOf(Step s) {
+    for (unsigned i=0;i<n;i++) if(logSteps[i]==s) return i;
+    return -1;
+}
+static void recovery(void) {
+    assert(!speakerTrial(false,action) && !n);
+    for (fault=NoFailure;fault<=IdleCheck;fault++) {
+        n=0;
+        bool ok=speakerTrial(true,action);
+        assert(ok==(fault==NoFailure));
+        assert(indexOf(Claim)==0);
+        if (fault==Claim) {assert(n==1); continue;}
+        assert(logSteps[n-1]==Release);
+        if (fault>=Layout && fault<=ReadClock) assert(indexOf(Select)<0 && indexOf(ReadClock)>=0);
+        if (indexOf(Select)>=0) {
+            assert(indexOf(Restore)>indexOf(Select));
+            assert(indexOf(IdleCheck)>indexOf(Restore));
+        }
+        if (indexOf(OpenPlayback)>=0 && fault!=OpenPlayback) {
+            assert(indexOf(ClosePlayback)>indexOf(OpenPlayback));
+            assert(indexOf(ClosePlayback)<indexOf(Restore));
+        }
+        if (fault>=Layout && fault<Send) assert(indexOf(Send)<0);
+    }
+}
+static int decode(const uint8_t *p) {
+    int v=p[0]+256*p[1]+65536*p[2];
+    return v>=0x800000?v-0x1000000:v;
+}
+int main(void) {
+    recovery();
+    uint8_t cfg[]={
+        9,2,90,0,2,1,0,0x80,0,
+        9,4,2,0,1,1,1,32,0,
+        17,36,2,1,1,1,0,41,2,3,0,0,0,0,0,0,0,
+        8,36,10,41,7,7,1,0,
+        9,4,4,0,0,1,2,32,0,
+        9,4,4,1,1,1,2,32,0,
+        16,36,1,1,1,1,1,0,0,0,2,3,0,0,0,0,
+        6,36,2,1,3,24,7,5,2,13,64,2,4};
+    assert(speakerLayout(cfg,sizeof(cfg)));
+    for(unsigned i=0;i<sizeof(cfg);i++) assert(!speakerLayout(cfg,i));
+    cfg[25]++;assert(!speakerLayout(cfg,sizeof(cfg)));cfg[25]--;
+    cfg[46]++;assert(!speakerLayout(cfg,sizeof(cfg)));cfg[46]--;
+    cfg[64]++;assert(!speakerLayout(cfg,sizeof(cfg)));cfg[64]--;
+    cfg[86]=5;assert(!speakerLayout(cfg,sizeof(cfg)));
+    Slot slots[QueueDepth]={0};
+    slots[2]=(Slot){.busy=true,.tag=19,.id=0,.bytes=288};
+    assert(!completePacket(slots,0,20,288,288));
+    assert(!completePacket(slots,0,19,288,287));
+    assert(!completePacket(slots,0,19,289,288));
+    assert(!completePacket(slots,2,19,288,288));
+    assert(completePacket(slots,0,19,288,288));
+    assert(!completePacket(slots,0,19,288,288));
+    assert(!rateOK(0) && !rateOK(192000) && !rateOK(22050));
+    assert(!rateOK(48001));
+    Candidate c={.vid=0x05ac,.pid=0x1114,.cls=1,.sub=2,.protocol=32,.cfg=1,.num=4,.device=4};
+    assert(speakerInterface(c,4,4));
+    c.num=3;assert(!speakerInterface(c,4,3));
+    c.num=2;c.sub=1;assert(speakerInterface(c,4,2));
+    assert(!speakerInterface(c,4,4) && !speakerInterface(c,5,2));
+    c.alt=1;assert(!speakerInterface(c,4,2));
+    Format f={.alt=1,.channels=2,.slot=3,.bits=24,.out=2,.packet=576,.interval=4,.pcm=true};
+    assert(knownFormat(f));
+    f.bits=16;assert(!knownFormat(f)); f.bits=24;
+    f.channels=1;assert(!knownFormat(f));f.channels=2;
+    f.out=0x82;assert(!knownFormat(f));f.out=2;
+    f.slot=4;assert(!knownFormat(f));f.slot=3;
+    f.interval=3;assert(!knownFormat(f));
+    uint8_t buf[577];
+    unsigned rates[]={44100,48000,88200,96000};
+    assert(!packetPCM(buf,0,0) && !packetPCM(buf,48000,SpeakerDuration));
+    for(unsigned i=0;i<4;i++) {
+        unsigned count=0,loud[2]={0};
+        for(unsigned j=0;j<SpeakerDuration;j++) {
+            memset(buf,0x5a,sizeof(buf));
+            unsigned bytes=packetPCM(buf,rates[i],j);
+            assert(bytes>=264 && bytes<=576 && !(bytes%6) && buf[bytes]==0x5a);
+            count+=bytes/6;
+            for(unsigned k=0;k<bytes;k+=3) {
+                int v=decode(buf+k);
+                assert(v>=-170000 && v<=170000);
+                if(v) {assert((k/3)%2==(j>=SpeakerDuration/2)); loud[(k/3)%2]++;}
+                if (j<10 || j>SpeakerDuration-10) assert(!v);
+            }
+        }
+        assert(loud[0]>6000 && loud[1]>6000 && count==SpeakerDuration*rates[i]/1000);
+    }
+    puts("Passed speaker opt-in, failure recovery, interface, format, clock, stereo PCM and amplitude tests.");
+}

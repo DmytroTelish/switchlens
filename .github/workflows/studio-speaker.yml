@@ -1,0 +1,57 @@
+name: Build standalone Studio Lab speaker test
+on:
+  push:
+    branches: [studio-speaker]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run host regressions under ASan and UBSan
+        run: |
+          check_host() {
+            clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all "$@" -o "$RUNNER_TEMP/check"
+            "$RUNNER_TEMP/check"
+          }
+          check_host probes/studio/check.c
+          check_host probes/studio-link/check.c probes/studio-link/link_test.c
+          check_host probes/studio-picture/check.c
+          check_host studio/check.c studio/engine.c probes/studio-link/link_test.c
+          check_host probes/studio-lab/check.c probes/studio-lab/lab.c probes/studio-link/link_test.c -lm
+          python3 probes/studio-lab/verify.py
+          check_host probes/studio-formats/check.c -lm
+          check_host probes/studio-formats/test_speaker.c -lm
+          python3 probes/studio-formats/verify.py
+          python3 studio/verify.py
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: switchbrew/libnx
+          ref: 846b36ed45ee65afaafc683edc77cb115b58c689
+          path: build/libnx
+          persist-credentials: false
+      - name: Build only the standalone NRO
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/build/libnx"
+          make -C build/libnx/nx -j4 install
+          make -C probes/studio-formats
+          python3 probes/studio-formats/verify.py probes/studio-formats/StudioLab.nro
+          sha256sum probes/studio-formats/StudioLab.nro
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: probes/studio-formats/StudioLab.nro
+          archive: false
+          if-no-files-found: error

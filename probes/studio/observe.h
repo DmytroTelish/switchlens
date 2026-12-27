@@ -52,19 +52,19 @@ enum { History = 1200, Skipped = 0x7fffffff };
 typedef struct {
     uint32_t ms;
     Snapshot s;
-} Event;
+} StudioEvent;
 
 typedef struct {
-    Event events[History];
+    StudioEvent events[History];
     unsigned count;
 } Trace;
 
 static inline void record(Trace *trace, uint32_t ms, const Snapshot *s) {
     if (trace->count) {
-        const Event *last = &trace->events[(trace->count-1) % History];
+        const StudioEvent *last = &trace->events[(trace->count-1) % History];
         if (ms-last->ms < 1000 && !memcmp(&last->s, s, sizeof(*s))) return;
     }
-    trace->events[trace->count++ % History] = (Event){ms, *s};
+    trace->events[trace->count++ % History] = (StudioEvent){ms, *s};
 }
 
 static inline bool write_trace(FILE *out, const Trace *trace, uint32_t version) {
@@ -74,7 +74,7 @@ static inline bool write_trace(FILE *out, const Trace *trace, uint32_t version) 
           "src1,src2,src3,src4,src5,src6,src7,cradle_rc,cradle,enough_rc,enough\n", out);
     unsigned start = trace->count > History ? trace->count-History : 0;
     for (unsigned i=start; i<trace->count; ++i) {
-        const Event *e = &trace->events[i % History];
+        const StudioEvent *e = &trace->events[i % History];
         const Snapshot *s = &e->s;
         fprintf(out, "%u.%u.%u,%u,%08x,%08x,%08x,%08x,%08x,%08x,%08x,"
                      "%u,%u,%u,%u,%08x,%08x,%u,%u,%u,%u,%u,%u,%d,%d,%04x,%04x,%u",

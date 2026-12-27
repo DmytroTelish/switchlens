@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <stddef.h>
+#include <string.h>
 #include <stdio.h>
 #include "../studio-lab/sound.h"
+
+enum { CacheSize=8192 };
+static inline unsigned descriptorLength(const uint8_t *header,size_t count) {
+    if (count<9 || header[0]!=9 || header[1]!=2 || header[5]!=1) return 0;
+    unsigned n=header[2]+256u*header[3];
+    return n>=9 && n<=CacheSize?n:0;
+}
+static inline bool sameHeader(const uint8_t header[9],const uint8_t *full,size_t n) {
+    return n>=9 && descriptorLength(header,9)==n && !memcmp(header,full,9);
+}
 
 typedef struct {
     uint32_t vid,pid,cls,sub,protocol,cfg,num,alt,device;

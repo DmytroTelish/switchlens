@@ -51,6 +51,24 @@ int main(void) {
         16,36,1,1,1,1,1,0,0,0,2,3,0,0,0,0,
         6,36,2,1,3,24,7,5,2,13,64,2,4};
     assert(speakerLayout(cfg,sizeof(cfg)));
+    // The installed 0.3.0 probe logged a cached 1116 and a live 1872.
+    uint8_t live[1872]={9,2,0x50,7,10,1,0,128,0};
+    memcpy(live+9,cfg+9,sizeof(cfg)-9);
+    for (size_t i=sizeof(cfg);i<sizeof(live);i+=2) { live[i]=2;live[i+1]=255; }
+    assert(descriptorLength(live,9)==1872);
+    assert(!sameHeader(live,live,1116));
+    assert(sameHeader(live,live,1872) && speakerLayout(live,1872));
+    live[1006]=1;live[1007]=133;
+    assert(!speakerLayout(live,1872));
+    uint8_t header[9];memcpy(header,live,9);header[4]++;
+    assert(!sameHeader(header,live,1872));
+    header[5]=2;assert(!descriptorLength(header,9));
+    header[5]=1;header[3]=0x21;assert(!descriptorLength(header,9));
+    assert(!descriptorLength(live,8));
+    for(unsigned i=0;i<65536;i++) {
+        header[2]=i;header[3]=i>>8;
+        assert(descriptorLength(header,9)==(i>=9 && i<=8192?i:0));
+    }
     for(unsigned i=0;i<sizeof(cfg);i++) assert(!speakerLayout(cfg,i));
     cfg[25]++;assert(!speakerLayout(cfg,sizeof(cfg)));cfg[25]--;
     cfg[46]++;assert(!speakerLayout(cfg,sizeof(cfg)));cfg[46]--;

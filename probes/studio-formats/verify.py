@@ -15,6 +15,8 @@ assert "usbHsIfClose(&play)" in code and "usbHsIfClose(&control)" in code
 assert "eventWait(&ep.eventXfer," in code and "eventWait(&s->eventCtrlXfer," in code
 assert "eventWait(&ep.eventXfer,UINT64_MAX)" not in code
 assert "{0x80,6,0x0200,0,bytes" in code and "{0xa1,1,0x0100,0x2902,4" in code
+assert "fetch(s,9,false)" in code and "sameHeader(header,cache,*size)" in code
+assert "fetch(&play,1116" not in code and "fetch(s,*size,false)" in code
 assert "speakerLayout(cache," in code and "rateOK(" in code
 if len(sys.argv)>1:
     data=Path(sys.argv[1]).read_bytes()
@@ -22,7 +24,7 @@ if len(sys.argv)>1:
     off=int.from_bytes(data[24:28],"little")
     assert data[off:off+4]==b"ASET"
     pos=off+int.from_bytes(data[off+24:off+32],"little")
-    assert data[pos:pos+11]==b"Studio Lab\0" and b"0.3.0" in data[pos:pos+16384]
+    assert data[pos:pos+11]==b"Studio Lab\0" and b"0.3.1" in data[pos:pos+16384]
     assert b"ommpolicy" not in data
     print("Standalone speaker test NRO and metadata passed")
 print("Standalone speaker adapter checks passed")

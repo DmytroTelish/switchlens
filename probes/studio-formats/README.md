@@ -1,4 +1,9 @@
-# Studio Lab 0.3.0
+# Studio Lab 0.3.1
+
+The app reads the nine-byte configuration header before requesting the
+complete descriptor. The cached length was 1,116 bytes while the display
+advertised 1,872 in the first test. A changed header, truncated transfer
+or malformed descriptor prevents playback.
 
 Use with Studio Switch 0.2.2. Install only `switch/StudioLab/StudioLab.nro`.
 There are no boot changes. Save your game and test with no game running.

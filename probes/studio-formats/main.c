@@ -15,7 +15,6 @@ static unsigned opened,alts,outputs,layouts;
 static bool running=true,timeout,logging;
 static const char *message="When Ready, press X once to test the display speakers.";
 static UsbHsInterface all[24],available[24];
-enum { CacheSize=8192 };
 static uint8_t *cache;
 static bool uncached;
 static Status last;
@@ -132,10 +131,52 @@ static Result fetch(UsbHsClientIfSession *s,u16 bytes,bool clock) {
     rc=serviceDispatch(&s->s,7,.buffer_attrs={SfBufferAttr_Out|SfBufferAttr_HipcMapAlias},
                        .buffers={{&r,sizeof(r)}});
     if (rc) { timeout=true;return rc; }
-    if (r.res || r.transferredSize!=bytes) return r.res?r.res:Skipped;
+    if (r.res || r.transferredSize!=bytes) {
+        recordLab("control transfer rc=%08X requested=%u actual=%u",r.res,bytes,r.transferredSize);
+        return r.res?r.res:Skipped;
+    }
     __asm__ volatile ("dsb sy" ::: "memory");
     if (!uncached) armDCacheFlush(cache,CacheSize);
     return 0;
+}
+
+// The host interface's cached wTotalLength can disagree with the live
+// GET_DESCRIPTOR response. Trust only a complete, stable two-stage read.
+static Result readConfiguration(UsbHsClientIfSession *s,u16 *size) {
+    *size=0;
+    Result rc=fetch(s,9,false);
+    if (rc) return rc;
+    uint8_t header[9];
+    memcpy(header,cache,9);
+    *size=descriptorLength(header,9);
+    recordLab("header cached=%u live=%u cfg=%u interfaces=%u",s->inf.config_desc.wTotalLength,
+              *size,header[5],header[4]);
+    if (!*size || !foreground() || !logging) return Skipped;
+    rc=fetch(s,*size,false);
+    if (rc) return rc;
+    if (!sameHeader(header,cache,*size)) {
+        recordLab("header changed total=%u cfg=%u",descriptorLength(cache,*size),cache[5]);
+        return Skipped;
+    }
+    return 0;
+}
+
+// Record structural diagnostics only. Never use partial records for playback.
+static void explainLayout(unsigned size) {
+    unsigned pos=9,linesLeft=20;
+    while (pos<size && linesLeft) {
+        const uint8_t *b=cache+pos;
+        unsigned len=b[0],type=pos+1<size?b[1]:0;
+        if (len<2 || len>size-pos || (type==4 && len<9)) {
+            recordLab("malformed pos=%u len=%u type=%u remaining=%u",pos,len,type,size-pos);
+            break;
+        }
+        if (type==4) {
+            recordLab("descriptor pos=%u num=%u alt=%u class=%u sub=%u",pos,b[2],b[3],b[5],b[6]);
+            --linesLeft;
+        }
+        pos+=len;
+    }
 }
 
 static void inspect(UsbHsClientIfSession *s,unsigned num) {
@@ -146,8 +187,8 @@ static void inspect(UsbHsClientIfSession *s,unsigned num) {
               it.bAlternateSetting,it.bInterfaceClass,it.bInterfaceSubClass,it.bInterfaceProtocol);
     if (rc || it.bInterfaceNumber!=num || it.bAlternateSetting || it.bInterfaceClass!=1 ||
         it.bInterfaceSubClass!=2 || it.bInterfaceProtocol!=32 || !foreground()) return;
-    const u16 size=s->inf.config_desc.wTotalLength;
-    rc=fetch(s,size,false);
+    u16 size=0;
+    rc=readConfiguration(s,&size);
     FormatSet fs={0};
     bool parsed=!rc && parseFormats(cache,size,num,&fs);
     recordLab("get_config rc=%08X bytes=%u parsed=%d",rc,size,parsed);
@@ -285,15 +326,17 @@ static bool readLayout(void) {
     bool exact=!rc && playbackInfo(&info,true);
     recordLab("alt1 rc=%08X exact=%d",rc,exact);
     if (!exact || !foreground()) return false;
-    rc=fetch(&play,1116,false);
+    u16 size=0;
+    rc=readConfiguration(&play,&size);
     if (rc) { recordLab("layout read rc=%08X",rc);return false; }
-    bool ok=speakerLayout(cache,1116);
+    bool ok=speakerLayout(cache,size);
+    if (!ok) explainLayout(size);
     size_t pos=9;
-    while(pos<1116 && cache[pos]>=2 && cache[pos]<=1116-pos &&
+    while(pos<size && cache[pos]>=2 && cache[pos]<=size-pos &&
           (cache[pos+1]!=4 || cache[pos]>=9)) pos+=cache[pos];
     recordLab("layout exact=%d len=%u type=%u total=%u cfg=%u end=%u next_len=%u next_type=%u",ok,
         cache[0],cache[1],cache[2]+256u*cache[3],cache[5],(unsigned)pos,
-        pos<1116?cache[pos]:0,pos<1115?cache[pos+1]:0);
+        pos<size?cache[pos]:0,pos+1<size?cache[pos+1]:0);
     return ok;
 }
 
@@ -429,7 +472,7 @@ int main(void) {
         recordLab("control pages uncached=%d rc=%08X",uncached,r);
     }
     host_rc=usbHsInitialize();
-    recordLab("start speaker=0.3.0 host=%08X",host_rc);
+    recordLab("start speaker=0.3.1 host=%08X",host_rc);
     AudioCheck audio={.active="Unknown",.output="Unknown",.test="Press Y"};
     uint64_t next=0;
     while (running) {
@@ -445,7 +488,7 @@ int main(void) {
             bool ready=live();
             recordLab("status ready=%d stage=%u mode=%u match=%u role=%u battery=%u",ready,
                       last.stage,last.mode,last.match,last.role,last.battery);
-            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.0\x1b[0m\n\n");
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.1\x1b[0m\n\n");
             printf("  Display    %-20s          Service   %s\n",ready?"Ready":"Waiting",stageName(last.stage));
             printf("  Power      %-20s          Battery   %u.%03u%%\n",
                 !ready?"See service status":last.role==1?"Into Switch":"From Switch",
@@ -456,7 +499,7 @@ int main(void) {
             printf("  Alternate settings               %u\n",alts);
             printf("  Playback endpoint entries        %u\n",outputs);
             printf("  PCM playback formats             %u\n\n",layouts);
-            printf("  %s\n\n",logging?message:"Log unavailable. Inspection disabled.");
+            printf("  %s\n\n",logging?message:"Log unavailable. Exit with + and unplug.");
             printf("  X  Speaker test    A  Inspect    Y  System tone    +  Exit\n\n");
             printf("  Keep connected and stay here until the test finishes.\n");
             consoleUpdate(NULL);

@@ -32,6 +32,7 @@ typedef struct {
 
 // Platform adapter. No generic register, role or policy commands.
 uint32_t linkPerform(LinkAction a, uint8_t bytes[5], uint8_t pin);
+bool linkAttached(const LinkTest *t, const Port *p);
 bool linkCanAct(const LinkTest *t, const Port *p, LinkAction a, uint8_t pin);
 const char *linkGuard(const Port *p);
 uint8_t linkPin(const uint8_t msg[5]);

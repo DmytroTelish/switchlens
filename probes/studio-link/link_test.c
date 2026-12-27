@@ -43,9 +43,13 @@ uint8_t linkPin(const uint8_t msg[5]) {
     return mask & PinC ? PinC : mask & PinD ? PinD : 0;
 }
 
-static bool samePort(const LinkTest *t, const Port *p) {
-    return sameHost(p) && selfPowered(p) && !p->mode && !p->cradle &&
+bool linkAttached(const LinkTest *t, const Port *p) {
+    return sameHost(p) && selfPowered(p) && !p->cradle &&
            (p->status & Side) == t->side && p->power.pdo == t->pdo && p->power.rdo == t->rdo;
+}
+
+static bool samePort(const LinkTest *t, const Port *p) {
+    return !p->mode && linkAttached(t,p);
 }
 
 bool linkCanAct(const LinkTest *t, const Port *p, LinkAction a, uint8_t pin) {

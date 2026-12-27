@@ -85,6 +85,17 @@ static void hidTail(void) {
 int main(void) {
     hidTail();
     recovery();
+    assert(!framePace(10,10,16) && !framePace(1,128,16));
+    assert(framePace(2042,10,16) && framePace(11,28,16));
+    assert(!framePace(2048,16,16) && !framePace(30,46,80));
+    for (unsigned first=0;first<2048;first++) {
+        unsigned start=scheduledFrame(first,0);
+        assert(start<2048 && ((start-first)&2047)==16);
+        for(unsigned ms=1;ms<SpeakerDuration;ms++) {
+            unsigned frame=scheduledFrame(first,ms);
+            assert(frame<2048 && ((frame-start)&2047)==ms);
+        }
+    }
     uint8_t cfg[]={
         9,2,90,0,2,1,0,0x80,0,
         9,4,2,0,1,1,1,32,0,

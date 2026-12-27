@@ -17,7 +17,17 @@ static inline bool rateOK(unsigned rate) {
     return rate==48000 || rate==96000 || rate==44100 || rate==88200;
 }
 
-enum { SpeakerDuration=600, QueueDepth=6 };
+enum { SpeakerDuration=600, QueueDepth=6, FrameMask=2047 };
+// Verify that the observed bus counter uses 1 ms frames before using an
+// absolute frame number. No retry or parameter sweep on a failed transfer.
+static inline bool framePace(unsigned a,unsigned b,uint64_t elapsed) {
+    unsigned advance=(b-a)&FrameMask;
+    return a<=FrameMask && b<=FrameMask && elapsed>=12 && elapsed<=40 &&
+           advance+2>=elapsed && advance<=elapsed+2;
+}
+static inline unsigned scheduledFrame(unsigned last,unsigned packet) {
+    return (last+16+packet)&FrameMask;
+}
 // A single high-speed interval 4 packet occupies one millisecond.
 // Signed PCM24, little endian, -34 dBFS maximum, one pulse per side.
 static inline unsigned packetPCM(uint8_t *out,unsigned rate,unsigned ms) {

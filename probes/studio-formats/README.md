@@ -1,4 +1,4 @@
-# Studio Lab 0.3.2
+# Studio Lab 0.3.3
 
 The app reads the nine-byte configuration header before requesting the
 complete descriptor. The cached length was 1,116 bytes while the display
@@ -37,6 +37,14 @@ establish audible playback. This test does not route games through USB.
 The [service field test](../../studio/README.md) describes the separate
 powered wake trial. If repeating the speaker test after waking, keep the
 cable attached and wait for Ready first. Never sleep during a transfer.
+
+The timing test follows the absolute USB frame scheduling described in the
+[EO-IC100 hardware notes](https://github.com/2seunghee/eo-ic100-switch/blob/main/docs/PLAN.md).
+That project tested a different device. Here the app first checks for a
+one-millisecond counter. It starts 16 frames ahead and submits a single
+packet at a time with six separately tracked buffers. Each request uses
+the current rate and the display's packed 24-bit format. No system driver,
+interface preemption, parameter sweep or volume controls are included.
 
 Build with the studio-speaker workflow. The host tests cover descriptor
 validation, clock ranges, PCM packing, completion checks and the cleanup

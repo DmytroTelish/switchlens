@@ -354,6 +354,18 @@ static bool clockRead(bool confirm) {
 static bool deliver(void) {
     Slot slots[QueueDepth]={0};
     unsigned submitted=0;
+    u32 a=0,b=0;
+    uint64_t then=labNow();
+    Result frameRc=usbHsIfGetCurrentFrame(&play,&a);
+    if (!frameRc) {
+        svcSleepThread(16000000);
+        frameRc=usbHsIfGetCurrentFrame(&play,&b);
+    }
+    uint64_t elapsed=labNow()-then;
+    if (frameRc || !framePace(a,b,elapsed)) {
+        recordLab("frame pace rc=%08X before=%u after=%u elapsed=%llu",frameRc,a,b,(unsigned long long)elapsed);
+        return false;
+    }
     const uint64_t start=labNow();
     uint64_t progress=start;
     while (completed<SpeakerDuration && foreground()) {
@@ -366,8 +378,11 @@ static bool deliver(void) {
             if (!s->bytes || s->bytes>576) return false;
             armDCacheFlush(packets[i],4096);
             s->tag=1+submitted;
-            Result rc=usbHsEpPostBufferAsync(&ep,packets[i],s->bytes,s->tag,&s->id);
-            if (rc) { recordLab("post rc=%08X packet=%u",rc,submitted);return false; }
+            // One isochronous packet per request lets each completion
+            // own one page and one token even when reports arrive together.
+            u32 frame=scheduledFrame(b,submitted);
+            Result rc=usbHsEpBatchBufferAsync(&ep,packets[i],&s->bytes,1,s->tag,0,frame,&s->id);
+            if (rc) { recordLab("post rc=%08X packet=%u frame=%u",rc,submitted,frame);return false; }
             s->busy=true;
             ++submitted;
         }
@@ -391,6 +406,8 @@ static bool deliver(void) {
             progress=labNow();
         }
     }
+    recordLab("scheduled first=%u elapsed=%llu submitted=%u",scheduledFrame(b,0),
+              (unsigned long long)(labNow()-start),submitted);
     return completed==SpeakerDuration;
 }
 
@@ -473,7 +490,7 @@ int main(void) {
         recordLab("control pages uncached=%d rc=%08X",uncached,r);
     }
     host_rc=usbHsInitialize();
-    recordLab("start speaker=0.3.2 host=%08X",host_rc);
+    recordLab("start speaker=0.3.3 host=%08X",host_rc);
     AudioCheck audio={.active="Unknown",.output="Unknown",.test="Press Y"};
     uint64_t next=0;
     while (running) {
@@ -489,7 +506,7 @@ int main(void) {
             bool ready=live();
             recordLab("status ready=%d stage=%u mode=%u match=%u role=%u battery=%u",ready,
                       last.stage,last.mode,last.match,last.role,last.battery);
-            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.2\x1b[0m\n\n");
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.3\x1b[0m\n\n");
             printf("  Display    %-20s          Service   %s\n",ready?"Ready":"Waiting",stageName(last.stage));
             printf("  Power      %-20s          Battery   %u.%03u%%\n",
                 !ready?"See service status":last.role==1?"Into Switch":"From Switch",

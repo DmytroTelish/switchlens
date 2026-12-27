@@ -2,7 +2,7 @@
 .DEFAULT_GOAL := all
 APP_TITLE := Studio Lab
 APP_AUTHOR := Switchlens fork
-APP_VERSION := 0.1.0
+APP_VERSION := 0.1.1
 include $(DEVKITPRO)/libnx/switch_rules
 
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE

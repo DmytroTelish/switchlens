@@ -117,6 +117,35 @@ static void interruptTests(void) {
         reset();play();stopped=!i;quitting=i;tick(false,true);run(2000);assert(back==1 && exits==1);
     }
 }
+static void matchedInput(void) {
+    for (unsigned i=0;i<=12;i++) {
+        reset();
+        Input *in=&s.in;
+        in->port.power=(PowerState){1,1,5000,500,0x0004b12c,0x3004b12c};
+        uint32_t offers[7]={0x2f01912c,0x0002d12c,0x0004b12c,0x000641d6};
+        Supply ps={.count=4,.mv=15000,.ma=3000,.role=1,.type=1,.input=1200,.enough=true};
+        switch (i) {
+            case 1:ps.count=2;break;
+            case 2:ps.role=2;break;
+            case 3:ps.type=0;break;
+            case 4:ps.mv=5000;break;
+            case 5:ps.ma=500;break;
+            case 6:offers[2]++;break;
+            case 7:in->port.power.rdo=0x2004b12c;break;
+            case 8:in->port.power.rdo=0x3004b12d;break;
+            case 9:ps.input=0;break;
+            case 10:ps.enough=false;break;
+            case 11:in->port.power.voltage=9000;break;
+            case 12:in->port.power.current=1800;break;
+        }
+        bool valid=qualifyInput(&in->port,&ps,offers);
+        if (i) { assert(!valid);begin();assert(!enter); }
+        else {
+            assert(valid && in->port.power.voltage==15000 && in->port.power.current==3000);
+            play();run(31000);assert(tv==1 && back==1 && exits==1);
+        }
+    }
+}
 static void monitorTests(void) {
     reset();begin();
     for (int i=0;i<110;i++,now+=40) monitorSample(&lab,&s.in,now,true);
@@ -163,6 +192,6 @@ static void audio(void) {
     assert(peaks[0]>1000 && peaks[1]>1000 && !buf[0] && !buf[ToneFrames*2-1]);
 }
 int main(void) {
-    refusals(); bounded(); audio(); heartbeat(); interruptTests(); monitorTests();
+    matchedInput(); refusals(); bounded(); audio(); heartbeat(); interruptTests(); monitorTests();
     puts("Lab passed wake gate, 22 denials, hotplug, timer, ownership, recovery, endpoints and stereo pulses.");
 }

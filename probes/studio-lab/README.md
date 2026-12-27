@@ -11,7 +11,10 @@ Use a wireless controller and leave volume at a comfortable level.
    independently listed USB AudioOut only if there is exactly one. The app
    never claims USB interfaces, changes volume or sets a global audio route.
 3. With no manual trial running, sleep briefly and wake with the cable still
-   connected. Leave it plugged in for 10 seconds. Press Y, then X if available.
+   connected. If it wakes into handheld immediately, stay there. Do not
+   reconnect. Leave it plugged in for 15 seconds. Press Y, then X if available.
+   The test requires the selected power offer and request to agree with
+   the charging manager. It never writes the contract to the port.
 4. Only if offered, press A once to try external video for 30 seconds on an
    existing input contract. The service must be waiting for a physical
    replug after wake. No power setting or role requests. Y can test audio

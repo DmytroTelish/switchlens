@@ -14,7 +14,7 @@ typedef struct {
     Result bat_rc,enough_rc,cap_rc;
     PsmBatteryChargeInfoFields bat;
     bool enough;
-    unsigned configs,config,streams,out,caps;
+    unsigned configs,config,streams,out,caps,raw_mv,raw_ma;
 } Frame;
 
 static Service omm,pm;
@@ -77,7 +77,7 @@ static Result mode(Port *p,u8 *policy) {
 }
 static Result readPort(Port *p) {
     if (pm_rc) return pm_rc;
-    p->allow_input_power=true;
+    p->allow_input_power=false;
     Result rc=serviceDispatch(&pm,1,.buffer_attrs={SfBufferAttr_Out|SfBufferAttr_HipcMapAlias},
                               .buffers={{&p->power,sizeof(p->power)}});
     if (!rc) rc=serviceDispatchOut(&pm,3,p->data);
@@ -146,15 +146,24 @@ static void sample(Frame *f,bool details) {
 static void health(Frame *f,bool details) {
     f->bat_rc=psm_rc?psm_rc:psmGetBatteryChargeInfoFields(&f->bat);
     f->enough_rc=psm_rc?psm_rc:psmIsEnoughPowerSupplied(&f->enough);
-    const Port *p=&f->s.in.port;
+    Port *p=&f->s.in.port;
+    f->raw_mv=p->power.voltage;
+    f->raw_ma=p->power.current;
     f->cap_rc=Skipped;
     if (!p->rc && p->power.power==1 && p->power.charger==1 && (p->status&0x3483)==0x0480) {
         u8 v[29]={0};
         f->cap_rc=regRead(8,v,sizeof(v));
         if (!f->cap_rc && valid_caps(v)) {
             f->caps=v[0]/4;
-            if (details) for (unsigned i=0;i<f->caps;i++)
-                recordLab("offer position=%u pdo=%08X",i+1,le32(v+1+i*4));
+            uint32_t offers[7]={0};
+            for (unsigned i=0;i<f->caps;i++) {
+                offers[i]=le32(v+1+i*4);
+                if (details) recordLab("offer position=%u pdo=%08X",i+1,offers[i]);
+            }
+            Supply ps={.count=f->caps,.role=f->bat.usb_power_role,.type=f->bat.usb_charger_type,
+                .input=f->bat.input_current_limit,.mv=f->bat.charger_input_voltage_limit,
+                .ma=f->bat.charger_input_current_limit,.enough=f->enough};
+            if (!f->bat_rc && !f->enough_rc) qualifyInput(p,&ps,offers);
         }
     }
 }
@@ -164,6 +173,7 @@ static bool allowed(LinkAction a) {
 }
 static bool fresh(Frame *f,LinkAction action) {
     sample(f,false);
+    health(f,false);
     return allowed(action) && mayWrite(&trial,&f->s,labNow());
 }
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
@@ -233,6 +243,7 @@ uint32_t setLabPolicy(unsigned value) {
                 Frame f={0};
                 f.s.in.port.rc=readPort(&f.s.in.port);
                 if (!f.s.in.port.rc && f.s.in.port.data==1) inspectUSB(&f,false);
+                health(&f,false);
                 monitorSample(&trial,&f.s.in,labNow(),atomic_load(&focus));
                 if (atomic_load(&request.done)) break;
                 svcSleepThread(40000000);
@@ -256,10 +267,10 @@ static void describe(const Frame *f) {
         trial.state,f->s.owner.stage,p->rc,p->status,p->dp,p->power.power,p->data,p->power.charger,
         p->power.voltage,p->power.current,p->power.pdo,p->power.rdo,f->s.in.policy_rc,f->s.in.policy,p->mode,
         u->rc,u->devices,u->interfaces,f->config,f->configs,f->streams,f->out,op,op_rc,trial.tv_rc,trial.auto_rc);
-    recordLab("energy rc=%08X raw=%u bit=%u batt_mv=%u usb_role=%u usb_type=%u input_ma=%u limit_mv=%u limit_ma=%u enough_rc=%08X enough=%u caps_rc=%08X caps=%u",
+    recordLab("energy rc=%08X raw=%u bit=%u batt_mv=%u usb_role=%u usb_type=%u input_ma=%u limit_mv=%u limit_ma=%u enough_rc=%08X enough=%u caps_rc=%08X caps=%u pm_mv=%u pm_ma=%u verified=%u",
         f->bat_rc,b->battery_charge_percentage,b->battery_charging,b->battery_charge_milli_voltage,
         b->usb_power_role,b->usb_charger_type,b->input_current_limit,b->charger_input_voltage_limit,
-        b->charger_input_current_limit,f->enough_rc,f->enough,f->cap_rc,f->caps);
+        b->charger_input_current_limit,f->enough_rc,f->enough,f->cap_rc,f->caps,f->raw_mv,f->raw_ma,p->allow_input_power);
 }
 static void observer(void *arg) {
     (void)arg;
@@ -305,19 +316,20 @@ static const char *hint(const Frame *f) {
     if (l->state!=LabObserve) return "Testing DisplayPort. B cancels.";
     if (p->rc) return "Port read failed. Video locked.";
     if (!(p->status&0x80)) return "Y tests handheld sound. Then plug in the display.";
-    if (p->mode) return "Y tests TV audio. Sleep briefly, wake, leave cable in.";
+    if (p->mode) return "Y tests TV audio. Sleep briefly. Keep cable in after wake.";
     if (p->power.power!=1) return "No power input. Waiting for a display connection.";
     if (l->link.phase==Armed) return "A starts the 30s input-power video test.";
     if (f->s.owner.stage!=WaitReplug) return "Waiting for the boot service to release video after wake.";
     if (p->power.charger!=1 || !p->power.pdo || !p->power.rdo)
         return "No confirmed PD contract. Video locked. Y tests audio.";
-    return "Checking display, power contract and release. Wait for A.";
+    if (!p->allow_input_power) return "Power records disagree. Video locked. Keep cable connected.";
+    return "Keep cable in. Checking service and display. Wait for A.";
 }
 static void draw(const Frame *f,AudioCheck a) {
     const Port *p=&f->s.in.port;
     const Lab *l=&f->lab;
     uint64_t age=l->state==LabView?(labNow()-l->view)/1000:0;
-    printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB       Power and audio                         0.1.0\x1b[0m\n\n");
+    printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB       Power and audio                         0.1.1\x1b[0m\n\n");
     printf("  \x1b[33m%s\x1b[0m\n\n",hint(f));
     printf("  Display   %-15s   Video  %-10s    DP %04X\n",f->s.in.usb.devices==1?"Studio Display":"Unconfirmed",
            f->s.in.policy_rc?"Unknown":p->mode?"TV":"Handheld",p->dp);
@@ -352,7 +364,7 @@ int main(void) {
     Result bus=i2cInitialize();
     chip_rc=bus?bus:i2cOpenSession(&chip,I2cDevice_Bm92t30mwv);
     host_rc=usbHsInitialize();psm_rc=psmInitialize();
-    recordLab("start v=0.1.0 lock=%08X pm=%08X omm=%08X chip=%08X host=%08X psm=%08X",
+    recordLab("start v=0.1.1 lock=%08X pm=%08X omm=%08X chip=%08X host=%08X psm=%08X",
               lock_rc,pm_rc,omm_rc,chip_rc,host_rc,psm_rc);
     Thread worker;
     Result rc=threadCreate(&worker,observer,NULL,NULL,0x10000,0x2c,-2);

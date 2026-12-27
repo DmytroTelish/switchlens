@@ -2,6 +2,12 @@
 #pragma once
 #include "../../studio/shared.h"
 
+typedef struct {
+    uint32_t count,mv,ma,role,type,input;
+    bool enough;
+} Supply;
+bool qualifyInput(Port *p,const Supply *ps,const uint32_t offers[7]);
+
 typedef struct { Input in; Status owner; } Sample;
 typedef enum { LabObserve, LabLink, LabSwitch, LabView, LabReturn, LabExit, LabDone } LabState;
 typedef struct {

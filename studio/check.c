@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "engine.h"
+#include "power.h"
 #include <assert.h>
 
 typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes; bool active; } Counts;
@@ -34,6 +35,7 @@ uint32_t studioPolicy(uint8_t value) {
 uint32_t studioRoute(uint8_t target) {
     assert(target && target<5);
     c.route_changes++;
+    if (reject==4 && target==TVRoute && c.route_changes==2) return 43;
     in.audio=target;
     return 0;
 }
@@ -92,7 +94,37 @@ static void identity(void) {
     fresh(); reject=2; advance(16000);assert(c.tv_requests==1 && !c.active);
     fresh(); advance(18000);assert(c.tv_requests==1 && c.restores==1 && !c.active);
 }
+static void glitches(void) {
+    fresh(); game();
+    in.port.status=0; advance(50); in.port.status=0x9680; advance(2500);
+    assert(c.active && !c.restores);
+    in.enabled=false; advance(5000); assert(!c.exits && c.restores==1);
+    fresh(); game(); observePolicy(&e,1,false); in.enabled=false;
+    advance(4000); assert(!c.restores && !c.exits);
+    fresh(); game(); tick+=600; in.enabled=false; advance(4000);
+    assert(!c.exits && c.restores==1);
+    fresh(); game(); in.enabled=false; advance(50); in.audio_rc=2;
+    advance(500); in.audio_rc=0; advance(2500); assert(in.audio==TVRoute);
+    fresh(); game(); reject=4; detach();
+    assert(c.route_changes==3 && in.audio==TVRoute && !e.requested_audio);
+    fresh(); game(); in.enabled=false; advance(50); in.audio_rc=1; advance(4500);
+    assert(!in.policy && !e.requested_audio && e.stage==WaitReplug);
+    for (int i=0;i<4;i++) {
+        fresh(); game();
+        if (i==0) in.policy=0;
+        if (i==1) in.policy=1;
+        if (i==2) in.port.cradle=1;
+        if (i==3) { in.policy=1; in.port.dp=0; }
+        advance(50); in.policy=2; in.port.cradle=0; in.port.dp=0x808a;
+        advance(5000); assert(!e.owned && !c.restores && !c.exits);
+    }
+    fresh(); in.enabled=false; advance(1000);
+    in.enabled=true; advance(5000); assert(!c.dp_commands);
+    detach(); plug(); game();
+}
 static void recovery(void) {
+    fresh(); advance(3250); tick+=4300; in.port.mode=1; advance(1000);
+    assert(c.active && !c.restores); detach(); assert(c.restores==1 && !c.exits);
     fresh(); game(); advance(1800000);
     Counts slow=c;
     assert(slow.active && slow.tv_requests==1 && c.route_changes==1);
@@ -118,6 +150,7 @@ static void recovery(void) {
     }
 }
 static void audio(void) {
+    fresh(); in.preference=LeaveSystem; game(); detach(); assert(!c.route_changes);
     fresh(); in.audio=2; game(); in.audio=5; advance(2000);detach();
     Counts headset=c; assert(headset.route_changes==0);
     fresh(); game(); assert(in.audio==4);in.audio=5;detach();assert(in.audio==5);
@@ -131,11 +164,36 @@ static void power(void) {
     in.power_valid=true;in.battery=50000; in.charging=true; game();
     advance(310000); Trend flat=e.trend;
     in.battery+=500; advance(5000); assert(e.trend.net_gain);
+    in.port.power.power=2; advance(50); assert(!e.trend.net_gain);
+    in.port.power.power=1; advance(100); in.battery+=500; advance(310000);
+    assert(e.trend.net_gain);
     in.power_valid=false; advance(5000); Trend unknown=e.trend;
     assert(!flat.net_gain && !source.net_gain && !unknown.net_gain);
     in.port.power.rdo=0; advance(5000);assert(c.restores==1);
 }
+static unsigned reads,acks,pauses;
+static uint32_t getEvent(unsigned *value) {
+    if (!reads++) return 1;
+    *value=123;
+    return 0;
+}
+static uint32_t sendAck(unsigned value) {
+    assert(value==123);
+    return ++acks<3 || reject;
+}
+static void pauseEvent(unsigned ms) { assert(ms>0); ++pauses; }
+static void powerEvents(void) {
+    reject=0;
+    unsigned v=0;
+    assert(!servicePowerRequest(getEvent,sendAck,pauseEvent,&v));
+    assert(v==123 && reads==2 && acks==3 && pauses==3);
+    reject=1;
+    assert(servicePowerRequest(getEvent,sendAck,pauseEvent,&v));
+    assert(reads==3 && acks>3 && acks<20);
+    assert(actionFresh(250,750) && !actionFresh(250,751));
+}
 int main(void) {
-    identity(); recovery(); audio(); power();
-    puts("Passed identity, negotiation, 30 simulated minutes, unplug, restoration, sleep, audio and power tests.");
+    powerEvents();
+    identity(); recovery(); audio(); glitches(); power();
+    puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, audio and power tests.");
 }

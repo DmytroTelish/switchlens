@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include "shared.h"
+#include "power.h"
 
 u32 __nx_applet_type=AppletType_None;
 u32 __nx_fs_num_sessions=1;
@@ -50,22 +51,30 @@ static bool suspended(void) {
 
 // No file, OMM or USB calls in the PSC thread. A long display transition
 // must never prevent an acknowledgement.
+static uint32_t getRequest(unsigned *value) {
+    PscPmState state;
+    Result rc=pscPmModuleGetRequest(&psc,&state,NULL);
+    if (!rc) *value=(unsigned)state;
+    return rc;
+}
+static uint32_t acknowledge(unsigned state) {
+    return pscPmModuleAcknowledge(&psc,(PscPmState)state);
+}
 static void powerEvents(void *arg) {
     (void)arg;
     for (;;) {
-        PscPmState state;
-        u32 flags;
+        unsigned state=0;
         Result rc=eventWait(&psc.event,UINT64_MAX);
-        if (!rc) rc=pscPmModuleGetRequest(&psc,&state,&flags);
-        if (rc) {
-            atomic_store(&quiet,true);
-            delay(100);
-            continue;
-        }
         atomic_store(&quiet,true);
         atomic_fetch_add(&generation,1);
-        rc=pscPmModuleAcknowledge(&psc,state);
-        if (!rc && state==PscPmState_Awake) atomic_store(&quiet,false);
+        if (rc || servicePowerRequest(getRequest,acknowledge,delay,&state)) {
+            // Stop participating if the session has failed. Never wait on a
+            // cleared event with an unacknowledged request still pending.
+            pscPmModuleFinalize(&psc);
+            pscPmModuleClose(&psc);
+            return;
+        }
+        if (state==PscPmState_Awake) atomic_store(&quiet,false);
     }
 }
 
@@ -91,10 +100,11 @@ static Result initialize(void) {
 static Result mode(Port *p,uint8_t *policy) {
     uint8_t m=0,c=0;
     Result rc=serviceDispatchOut(&omm,30,*policy);
+    if (!rc) observePolicy(&engine,*policy,false);
     if (!rc && !suspended()) rc=serviceDispatchOut(&omm,0,m);
     if (!rc && !suspended()) rc=serviceDispatchOut(&omm,5,c);
     if (suspended()) return Skipped;
-    if (!rc) { p->mode=m; p->cradle=c; }
+    if (!rc) { p->mode=m; p->cradle=c; observePolicy(&engine,*policy,c); }
     return rc;
 }
 
@@ -154,11 +164,12 @@ static UsbMatch identify(void) {
 
 static bool fresh(Port *p) {
     uint8_t policy=255;
+    if (!actionFresh(engine.last,nowMs()) || mode(p,&policy) || policy || p->mode ||
+        p->cradle || suspended()) return false;
     Input check={.usb=identify()};
     if (!displayMatch(&check) || check.usb.id!=engine.usb_id || suspended()) return false;
-    if (mode(p,&policy) || policy!=0 || p->mode || p->cradle) return false;
     p->rc=portState(p);
-    return !p->rc && !suspended();
+    return !p->rc && !suspended() && actionFresh(engine.last,nowMs());
 }
 
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
@@ -283,7 +294,8 @@ static void publish(bool log_event) {
     status.mode=in.port.mode;
     status.battery=in.battery;
     status.charging=in.charging;
-    status.gain=engine.trend.net_gain && engine.stage==Playing;
+    status.gain=engine.trend.net_gain && engine.stage==Playing && in.power_valid &&
+                in.charging && !in.port.rc && in.port.power.power==1;
     status.route=in.audio;
     status.tv_rc=engine.tv_rc;
     status.restore_rc=engine.restore_rc;
@@ -319,7 +331,9 @@ static void publish(bool log_event) {
 }
 
 int main(void) {
-    if (startup) { for (;;) delay(60000); }
+    status.battery_rc=status.audio_info_rc=in.audio_rc=in.usb.rc=in.port.rc=in.policy_rc=Skipped;
+    engine.tv_rc=engine.restore_rc=engine.audio_set_rc=last_io=Skipped;
+    if (startup) { for (;;) delay(60000); } // No mounted SD to report through.
     delay(15000);
     status.init_rc=initialize();
     if (status.init_rc) {

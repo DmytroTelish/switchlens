@@ -29,12 +29,16 @@ typedef struct {
     LinkTest link;
     Trend trend;
     uint32_t usb_id, tv_rc, restore_rc, audio_set_rc, restores;
-    uint64_t started, since, lost, retry, played, last, unplug;
+    uint64_t started, since, lost, retry, played, last, audio_retry;
     bool owned, tried_audio, sleeping, usb_seen;
     uint8_t previous_audio, requested_audio;
     const char *reason;
 } Engine;
 
+static inline bool actionFresh(uint64_t then,uint64_t now) {
+    return now-then<=500;
+}
+void observePolicy(Engine *e,uint8_t policy,bool cradle);
 bool displayMatch(const Input *in);
 uint32_t studioPolicy(uint8_t value);
 uint32_t studioRoute(uint8_t target);

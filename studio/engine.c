@@ -27,14 +27,24 @@ static void measure(Trend *t,const Input *in,uint64_t ms) {
     t->net_gain=ms-t->since>=300000 && in->battery>=t->first+100;
 }
 
-static void audio(Engine *e,const Input *in,bool release) {
+// A later TV read cannot re-establish ownership after another program took it.
+void observePolicy(Engine *e,uint8_t policy,bool cradle) {
+    if (!e->owned || (!cradle && policy==2)) return;
+    e->owned=false;
+    if (cradle || policy || !e->restores || e->restore_rc) {
+        e->link.interrupted=true;
+        e->requested_audio=0;
+    }
+}
+
+static void audio(Engine *e,const Input *in,bool release,uint64_t ms) {
     if (in->audio_rc || !in->audio) return;
     if (e->requested_audio) {
         // Respect subsequent user/system selection, including a headset.
         if (in->audio!=e->requested_audio) e->requested_audio=0;
-        else if (release) {
+        else if (release && ms>=e->audio_retry) {
             e->audio_set_rc=studioRoute(e->previous_audio);
-            if (!e->audio_set_rc) e->requested_audio=0;
+            e->audio_retry=ms+250; // Read the effective route on a later poll.
         }
         return;
     }
@@ -51,7 +61,7 @@ static void audio(Engine *e,const Input *in,bool release) {
 static void release(Engine *e,const Input *in,uint64_t ms,const char *why) {
     if (e->stage==Playing) e->played=ms-e->started;
     if (!same(e,in)) e->link.interrupted=true;
-    e->retry=0;
+    e->audio_retry=e->retry=0;
     stage(e,Restoring,ms,why);
 }
 
@@ -64,7 +74,11 @@ static void restore(Engine *e,const Input *in,uint64_t ms) {
         stage(e,WaitReplug,ms,"External mode owner");
         return;
     }
-    audio(e,in,true);
+    if (ms-e->since<3000) audio(e,in,true,ms);
+    else if (e->requested_audio) {
+        e->requested_audio=0;
+        e->reason="Audio restore unconfirmed";
+    }
     if (e->owned && in->policy==2) {
         if (ms>=e->retry) {
             e->restore_rc=studioPolicy(0);
@@ -74,7 +88,8 @@ static void restore(Engine *e,const Input *in,uint64_t ms) {
         return; // Require a fresh readback.
     }
     e->owned=false;
-    if (in->port.mode && ms-e->since<5000) return;
+    if (e->requested_audio || (in->port.mode && ms-e->since<5000)) return;
+    if (in->policy) e->link.interrupted=true;
     if (!e->link.interrupted && !in->port.mode && e->link.attempted) {
         e->link.phase=Stopping;
         e->link.last_tick=e->link.since=ms;
@@ -88,6 +103,11 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->sleeping=true;
         return; // No hardware or file operations during a power transition.
     }
+    if (e->link.attempted && !actionFresh(e->last,ms)) e->link.interrupted=true;
+    e->last=ms;
+    if (!in->policy_rc) observePolicy(e,in->policy,p->cradle);
+    if (e->stage!=Playing || !same(e,in) || (p->dp&0x8080)!=0x8080 ||
+        in->policy_rc || !e->owned) e->trend=(Trend){0};
     if (e->sleeping) {
         e->sleeping=false;
         e->link.interrupted=true;
@@ -97,6 +117,11 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     bool eligible=in->enabled && !in->policy_rc && !in->policy && displayMatch(in);
     switch (e->stage) {
     case WatchingPort: {
+        if (!in->enabled) {
+            e->link=(LinkTest){.last_tick=ms};
+            e->usb_seen=false;
+            return;
+        }
         if (e->link.phase==NeedUnplug) {
             linkStep(&e->link,p,ms,false,false);
             return;
@@ -137,7 +162,11 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         break;
     case SwitchingTV:
     case Playing:
-        if (!in->enabled || (!p->rc && (!(p->status&0x80) || p->cradle)) ||
+        if (!e->owned) {
+            release(e,in,ms,"Policy changed");
+            break;
+        }
+        if (!in->enabled || detached ||
             (!in->usb.rc && in->usb.devices && in->usb.id!=e->usb_id)) {
             release(e,in,ms,!in->enabled?"Disabled":"Connection changed");
             break;
@@ -159,7 +188,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         } else {
             e->played=ms-e->started;
             measure(&e->trend,in,ms);
-            if (e->played>=1000) audio(e,in,false);
+            if (e->played>=1000) audio(e,in,false,ms);
         }
         break;
     case Restoring:

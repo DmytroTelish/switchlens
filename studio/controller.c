@@ -66,7 +66,7 @@ int main(void) {
                        (unsigned)(s.elapsed/60000%60),(unsigned)(s.elapsed/1000%60));
                 printf("\n  %s\n",s.message);
                 printf("  Start %08X    USB %08X    Policy %08X\n",s.init_rc,s.usb_rc,s.policy_rc);
-            } else printf("  Waiting for the boot service. Allow 30 seconds after boot.\n");
+            } else printf("  No live status. After 30s check boot flag and SD access.\n");
             printf("\n\x1b[33m  %s\x1b[0m\n\n",hint);
             printf("  A  %s automatic switching      X  Audio      +  Exit\n",en?"Disable":"Enable");
             consoleUpdate(NULL);

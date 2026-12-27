@@ -117,6 +117,32 @@ static void interruptTests(void) {
         reset();play();stopped=!i;quitting=i;tick(false,true);run(2000);assert(back==1 && exits==1);
     }
 }
+static void busySample(bool busy,bool cancel) {
+    Port *p=&s.in.port;
+    p->status=busy?0x6e80:0x4e80;
+    p->allow_input_power=false;
+    p->power=(PowerState){1,1,5000,500,0x0004b12c,0x3004b12c};
+    uint32_t offers[7]={0x2f01912c,0x0002d12c,0x0004b12c,0x000641d6};
+    Supply ps={.count=4,.mv=15000,.ma=3000,.role=1,.type=1,.input=1200,.enough=true};
+    if (readOffers(p)) qualifyInput(p,&ps,offers);
+    if (busy) {
+        assert(!linkCanAct(&lab.link,p,ExitDP,0));
+        assert(!linkCanAct(&lab.link,p,Configure,4));
+    }
+    tick(false,cancel);
+}
+static void busyContract(void) {
+    reset();busySample(false,false);run(3000);tick(true,false);assert(enter==1);
+    busySample(true,false);assert(lab.state==LabLink && lab.link.phase==Entering);
+    busySample(false,false);assert(lab.link.phase==Configuring);
+    busySample(true,false);assert(lab.state==LabLink && lab.link.phase==Configuring);
+    busySample(false,false);
+    busySample(true,true);assert(!exits && lab.link.phase==Stopping);
+    busySample(true,true);assert(!exits && lab.state==LabLink);
+    busySample(false,true);assert(exits==1 && !tv);
+    reset();for (int i=0;i<60;i++) busySample(true,false);
+    tick(true,false);assert(!enter);
+}
 static void matchedInput(void) {
     for (unsigned i=0;i<=12;i++) {
         reset();
@@ -192,6 +218,6 @@ static void audio(void) {
     assert(peaks[0]>1000 && peaks[1]>1000 && !buf[0] && !buf[ToneFrames*2-1]);
 }
 int main(void) {
-    matchedInput(); refusals(); bounded(); audio(); heartbeat(); interruptTests(); monitorTests();
+    busyContract(); matchedInput(); refusals(); bounded(); audio(); heartbeat(); interruptTests(); monitorTests();
     puts("Lab passed wake gate, 22 denials, hotplug, timer, ownership, recovery, endpoints and stereo pulses.");
 }

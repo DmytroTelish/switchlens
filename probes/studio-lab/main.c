@@ -150,7 +150,7 @@ static void health(Frame *f,bool details) {
     f->raw_mv=p->power.voltage;
     f->raw_ma=p->power.current;
     f->cap_rc=Skipped;
-    if (!p->rc && p->power.power==1 && p->power.charger==1 && (p->status&0x3483)==0x0480) {
+    if (readOffers(p)) {
         u8 v[29]={0};
         f->cap_rc=regRead(8,v,sizeof(v));
         if (!f->cap_rc && valid_caps(v)) {

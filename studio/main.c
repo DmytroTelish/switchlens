@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Atmosphere foreground-independent Studio Display service.
+#include <switch.h>
+#include <stdatomic.h>
+#include <sys/stat.h>
+#include "shared.h"
+
+u32 __nx_applet_type=AppletType_None;
+u32 __nx_fs_num_sessions=1;
+static unsigned char heap[256*1024] __attribute__((aligned(16)));
+void __libnx_initheap(void) {
+    extern char *fake_heap_start;
+    extern char *fake_heap_end;
+    fake_heap_start=(char*)heap;
+    fake_heap_end=fake_heap_start+sizeof(heap);
+}
+static Result startup;
+void __appInit(void) {
+    startup=smInitialize();
+    if (startup) return;
+    startup=setsysInitialize();
+    if (startup) return;
+    SetSysFirmwareVersion version;
+    startup=setsysGetFirmwareVersion(&version);
+    if (!startup) hosversionSet(MAKEHOSVERSION(version.major,version.minor,version.micro));
+    setsysExit();
+    if (startup) return;
+    startup=fsInitialize();
+    if (!startup && fsdevMountSdmc()) startup=Skipped;
+}
+void __appExit(void) {}
+
+static uint64_t nowMs(void) { return armTicksToNs(armGetSystemTick())/1000000; }
+static void delay(unsigned ms) { svcSleepThread((uint64_t)ms*1000000); }
+static Service omm,pm;
+static I2cSession chip;
+static PscPmModule psc;
+static Thread listener;
+static atomic_bool quiet;
+static atomic_uint generation;
+static unsigned current_generation;
+static Engine engine;
+static Input in;
+static Status status;
+static Result battery_init,audio_init;
+static uint32_t last_io;
+static bool suspended(void) {
+    return atomic_load(&quiet) || atomic_load(&generation)!=current_generation;
+}
+
+// No file, OMM or USB calls in the PSC thread. A long display transition
+// must never prevent an acknowledgement.
+static void powerEvents(void *arg) {
+    (void)arg;
+    for (;;) {
+        PscPmState state;
+        u32 flags;
+        Result rc=eventWait(&psc.event,UINT64_MAX);
+        if (!rc) rc=pscPmModuleGetRequest(&psc,&state,&flags);
+        if (rc) {
+            atomic_store(&quiet,true);
+            delay(100);
+            continue;
+        }
+        atomic_store(&quiet,true);
+        atomic_fetch_add(&generation,1);
+        rc=pscPmModuleAcknowledge(&psc,state);
+        if (!rc && state==PscPmState_Awake) atomic_store(&quiet,false);
+    }
+}
+
+static Result initialize(void) {
+    if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) return Skipped;
+    Result rc=pscmInitialize();
+    if (rc) return rc;
+    rc=pscmGetPmModule(&psc,(PscPmModuleId)126,NULL,0,true);
+    if (rc) return rc;
+    rc=threadCreate(&listener,powerEvents,NULL,NULL,0x4000,28,-2);
+    if (!rc) rc=threadStart(&listener);
+    if (rc) { pscPmModuleFinalize(&psc); pscPmModuleClose(&psc); return rc; }
+    if ((rc=smGetService(&omm,"omm"))) return rc;
+    if ((rc=smGetService(&pm,"usb:pm"))) return rc;
+    if ((rc=usbHsInitialize())) return rc;
+    if ((rc=i2cInitialize())) return rc;
+    if ((rc=i2cOpenSession(&chip,I2cDevice_Bm92t30mwv))) return rc;
+    battery_init=psmInitialize();
+    audio_init=audctlInitialize();
+    return 0;
+}
+
+static Result mode(Port *p,uint8_t *policy) {
+    uint8_t m=0,c=0;
+    Result rc=serviceDispatchOut(&omm,30,*policy);
+    if (!rc && !suspended()) rc=serviceDispatchOut(&omm,0,m);
+    if (!rc && !suspended()) rc=serviceDispatchOut(&omm,5,c);
+    if (suspended()) return Skipped;
+    if (!rc) { p->mode=m; p->cradle=c; }
+    return rc;
+}
+
+static Result readReg(uint8_t reg,uint8_t *data,uint8_t n) {
+    if (suspended() || !((n==2 && (reg==3 || reg==0x18)) || (n==5 && reg==0x50))) return Skipped;
+    const uint8_t list[]={0x40,1,reg,0xc1,n};
+    return i2csessionExecuteCommandList(&chip,data,n,list,sizeof(list));
+}
+
+static Result portState(Port *p) {
+    if (suspended()) return Skipped;
+    p->allow_input_power=true;
+    Result rc=serviceDispatch(&pm,1,
+        .buffer_attrs={SfBufferAttr_Out|SfBufferAttr_HipcMapAlias},
+        .buffers={{&p->power,sizeof(p->power)}});
+    if (!rc && !suspended()) rc=serviceDispatchOut(&pm,3,p->data);
+    uint8_t b[2]={0};
+    if (!rc) rc=readReg(0x18,b,2);
+    if (!rc) {
+        p->dp=b[0]|b[1]<<8;
+        rc=readReg(3,b,2);
+        if (!rc) p->status=b[0]|b[1]<<8;
+    }
+    return rc;
+}
+
+static UsbMatch identify(void) {
+    static UsbHsInterface dev[24];
+    const UsbHsInterfaceFilter filter={
+        .Flags=UsbHsInterfaceFilterFlags_idVendor|UsbHsInterfaceFilterFlags_idProduct,
+        .idVendor=AppleVendor,.idProduct=StudioProduct
+    };
+    UsbMatch u={0};
+    s32 n=0;
+    if (suspended()) { u.rc=Skipped; return u; }
+    u.rc=usbHsQueryAllInterfaces(&filter,dev,sizeof(dev),&n);
+    if (u.rc) return u;
+    if (n<0 || n>=(s32)(sizeof(dev)/sizeof(dev[0]))) { u.rc=Skipped; return u; }
+    for (s32 i=0;i<n;i++) {
+        const UsbHsInterface *d=dev+i;
+        if (d->device_desc.idVendor!=AppleVendor || d->device_desc.idProduct!=StudioProduct)
+            continue;
+        if (u.devices && u.id!=d->deviceID) { u.devices=2; break; }
+        u.id=d->deviceID;
+        u.vendor=AppleVendor;
+        u.product=StudioProduct;
+        u.devices=1;
+        ++u.interfaces;
+        const struct usb_interface_descriptor *it=&d->inf.interface_desc;
+        if (it->bInterfaceClass==1 && it->bInterfaceSubClass==2) {
+            u.audio=true;
+            u.protocol=it->bInterfaceProtocol;
+        }
+    }
+    return u;
+}
+
+static bool fresh(Port *p) {
+    uint8_t policy=255;
+    Input check={.usb=identify()};
+    if (!displayMatch(&check) || check.usb.id!=engine.usb_id || suspended()) return false;
+    if (mode(p,&policy) || policy!=0 || p->mode || p->cradle) return false;
+    p->rc=portState(p);
+    return !p->rc && !suspended();
+}
+
+uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
+    Port p={0};
+    if (!fresh(&p) || !linkCanAct(&engine.link,&p,a,pin) || suspended()) {
+        engine.link.interrupted=true;
+        return last_io=Skipped;
+    }
+    static const u8 enter[]={5,0x31,0x31}, start[]={5,0x36,0x36}, stop[]={5,0x3b,0x3b};
+    static const u8 pins[]={0x60,4,6,4,0,0};
+    switch (a) {
+        case ReadBefore: case ReadCaps: case ConfirmCaps: return last_io=readReg(0x50,b,5);
+        case Enter: return last_io=i2csessionSendAuto(&chip,enter,sizeof(enter),I2cTransactionOption_All);
+        case SetPins:
+            if (pin!=4) return last_io=Skipped;
+            return last_io=i2csessionSendAuto(&chip,pins,sizeof(pins),I2cTransactionOption_All);
+        case Configure: return last_io=i2csessionSendAuto(&chip,start,sizeof(start),I2cTransactionOption_All);
+        case ExitDP: return last_io=i2csessionSendAuto(&chip,stop,sizeof(stop),I2cTransactionOption_All);
+        default: return last_io=Skipped;
+    }
+}
+
+uint32_t studioPolicy(uint8_t value) {
+    if (suspended()) return Skipped;
+    Port p={0};
+    if (value==2) {
+        if (!in.enabled || !fresh(&p) || !linkAttached(&engine.link,&p) ||
+            !engine.link.ready_seen || engine.link.pin!=4 ||
+            (p.dp&0x8080)!=0x8080 || (p.status&0x2070)) return Skipped;
+    } else {
+        uint8_t before=255;
+        if (value!=0 || !engine.owned || mode(&p,&before) || before!=2 || p.cradle)
+            return Skipped;
+    }
+    if (suspended()) return Skipped;
+    return serviceDispatchIn(&omm,10,value);
+}
+
+uint32_t studioRoute(uint8_t target) {
+    if (suspended() || audio_init) return Skipped;
+    AudioTarget current=AudioTarget_Invalid;
+    Result rc=audctlGetActiveOutputTarget(&current);
+    if (rc || (unsigned)current!=in.audio || suspended()) return rc?rc:Skipped;
+    if (target==USBRoute && (!displayMatch(&in) || !in.usb.audio)) return Skipped;
+    if (target!=USBRoute && target!=TVRoute && target!=InternalRoute) return Skipped;
+    return audctlSetOutputTarget((AudioTarget)target);
+}
+
+static void health(void) {
+    PsmBatteryChargeInfoFields charge={0};
+    status.battery_rc=battery_init?battery_init:psmGetBatteryChargeInfoFields(&charge);
+    in.power_valid=!status.battery_rc;
+    in.battery=charge.battery_charge_percentage;
+    in.charging=charge.battery_charging;
+    status.volume=status.mute=0;
+    status.audio_info_rc=Skipped;
+    if (!in.audio_rc && in.audio && !suspended()) {
+        s32 volume=0; bool mute=false;
+        status.audio_info_rc=audctlGetTargetVolume(&volume,(AudioTarget)in.audio);
+        if (!status.audio_info_rc && !suspended())
+            status.audio_info_rc=audctlIsTargetMute(&mute,(AudioTarget)in.audio);
+        status.volume=volume;
+        status.mute=mute;
+    }
+    struct { u32 x,y; } size={0};
+    if (in.port.mode && !suspended() && !serviceDispatchOut(&omm,50,size)) {
+        status.width=size.x; status.height=size.y;
+    } else status.width=status.height=0;
+}
+
+static void update(void) {
+    if (suspended()) return;
+    in.port=(Port){0};
+    in.policy=255;
+    in.policy_rc=mode(&in.port,&in.policy);
+    in.port.rc=portState(&in.port);
+    if (!in.port.rc && in.policy_rc) in.port.rc=in.policy_rc;
+    in.usb=(UsbMatch){0};
+    if (!in.port.rc && in.port.data==1 && (in.port.status&0x80))
+        in.usb=identify();
+    if (suspended()) return;
+    AudioTarget current=AudioTarget_Invalid;
+    in.audio_rc=audio_init?audio_init:audctlGetActiveOutputTarget(&current);
+    in.audio=(uint8_t)current;
+}
+
+static const char *message(void) {
+    if (status.init_rc) return "Check the service startup code";
+    if (!in.enabled && !engine.owned) return "Automatic switching disabled";
+    if (in.policy_rc) return "TV policy unavailable";
+    if (in.port.rc) return "USB-C status unavailable";
+    if (engine.stage==WatchingPort) {
+        if (engine.link.phase==NeedUnplug) return "Unplug USB-C for one second";
+        if (!in.enabled) return "Disabled";
+        if (!(in.port.status&0x80)) return "Ready for the Studio Display";
+        if (in.port.data!=1) return "Waiting for USB host role";
+        if (in.usb.rc) return "Cannot read USB interfaces";
+        if (!displayMatch(&in)) return "Studio Display USB ID not found";
+        if (in.policy) return "Waiting for automatic TV policy";
+        return linkGuard(&in.port) ? linkGuard(&in.port) : "Checking display identity";
+    }
+    return engine.reason ? engine.reason : "Starting";
+}
+
+static void publish(bool log_event) {
+    if (suspended()) return;
+    status.magic=STUDIO_MAGIC;
+    status.tick=nowMs();
+    status.stage=engine.stage;
+    status.elapsed=engine.played;
+    status.usb_rc=in.usb.rc;
+    status.policy_rc=in.policy_rc;
+    status.power_rc=in.port.rc;
+    status.audio_rc=in.audio_rc;
+    status.status=in.port.status;
+    status.dp=in.port.dp;
+    status.role=in.port.power.power;
+    status.data=in.port.data;
+    status.interfaces=in.usb.interfaces;
+    status.protocol=in.usb.protocol;
+    status.policy=in.policy;
+    status.mode=in.port.mode;
+    status.battery=in.battery;
+    status.charging=in.charging;
+    status.gain=engine.trend.net_gain && engine.stage==Playing;
+    status.route=in.audio;
+    status.tv_rc=engine.tv_rc;
+    status.restore_rc=engine.restore_rc;
+    status.audio_set_rc=engine.audio_set_rc;
+    status.match=displayMatch(&in);
+    status.stream=in.usb.audio;
+    snprintf(status.message,sizeof(status.message),"%s",message());
+    FILE *f=fopen(STATUS_PATH,"wb");
+    if (f) { fwrite(&status,1,sizeof(status),f); fclose(f); }
+    if (!log_event || suspended()) return;
+    struct stat st;
+    if (stat(CSV_PATH,&st)==0 && st.st_size>=262144) {
+        remove(PREVIOUS_PATH);
+        if (rename(CSV_PATH,PREVIOUS_PATH)) return;
+    }
+    f=fopen(CSV_PATH,"ab");
+    if (!f) return;
+    if (fseek(f,0,SEEK_END)==0 && ftell(f)==0)
+        fputs("ms,stage,played_ms,enabled,start_rc,port_rc,usb_rc,policy_rc,s1,dp,match,interfaces,"
+              "stream,protocol,role,data,mv,ma,policy,mode,width,height,pin,io_rc,tv_rc,restore_rc,"
+              "audio_rc,route,route_rc,info_rc,mute,volume,battery_rc,battery,charging,gain,message\n",f);
+    fprintf(f,"%llu,%u,%llu,%d,%08X,%08X,%08X,%08X,%04X,%04X,%u,%u,%u,%u,%u,%u,"
+              "%u,%u,%u,%u,%u,%u,%u,%08X,%08X,%08X,%08X,%u,%08X,%08X,%u,%u,"
+              "%08X,%u,%u,%u,\"%s\"\n",
+        (unsigned long long)status.tick,status.stage,(unsigned long long)status.elapsed,
+        in.enabled,status.init_rc,status.power_rc,status.usb_rc,status.policy_rc,status.status,
+        status.dp,status.match,status.interfaces,status.stream,status.protocol,status.role,
+        status.data,in.port.power.voltage,in.port.power.current,status.policy,status.mode,
+        status.width,status.height,engine.link.pin,last_io,status.tv_rc,status.restore_rc,
+        status.audio_rc,status.route,status.audio_set_rc,status.audio_info_rc,status.mute,
+        status.volume,status.battery_rc,status.battery,status.charging,status.gain,status.message);
+    fclose(f);
+}
+
+int main(void) {
+    if (startup) { for (;;) delay(60000); }
+    delay(15000);
+    status.init_rc=initialize();
+    if (status.init_rc) {
+        for (;;) { publish(false); delay(5000); }
+    }
+    uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
+    unsigned last_change=UINT32_MAX;
+    while (true) {
+        if (suspended()) {
+            in.sleeping=true;
+            step(&engine,&in,nowMs());
+            while (atomic_load(&quiet)) delay(100);
+            current_generation=atomic_load(&generation);
+            delay(2500);
+            in.sleeping=false;
+            next_config=next_health=next_publish=next_event=0;
+            continue;
+        }
+        uint64_t ms=nowMs();
+        if (ms>=next_config) {
+            in.enabled=option(ENABLE_PATH)==1;
+            int v=option(AUDIO_PATH);
+            in.preference=v==-1?PreferUSB:v;
+            next_config=ms+1000;
+        }
+        update();
+        if (suspended()) continue;
+        if (ms>=next_health) { health(); next_health=ms+5000; }
+        if (suspended()) continue;
+        step(&engine,&in,nowMs());
+        if (suspended()) continue;
+        unsigned change=(unsigned)engine.stage | (in.port.power.power<<4) |
+          (in.port.mode<<8) | ((unsigned)in.audio<<10) | ((unsigned)displayMatch(&in)<<16) |
+          (in.enabled<<17) | ((unsigned)in.charging<<18) | ((unsigned)in.port.data<<20) |
+          ((unsigned)in.preference<<24);
+        if (ms>=next_publish || change!=last_change) {
+            bool record=change!=last_change || ms>=next_event;
+            publish(record);
+            if (record) next_event=ms+(engine.stage==Playing?15000:60000);
+            next_publish=ms+5000;
+            last_change=change;
+        }
+        delay(engine.stage==Handshaking || engine.stage==ClearingDP ? 25 :
+              engine.stage==WatchingPort && !in.port.data ? 250 : 100);
+    }
+}

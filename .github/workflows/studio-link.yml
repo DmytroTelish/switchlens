@@ -1,0 +1,32 @@
+name: Build Studio Link
+on:
+  push:
+    branches: [studio-display-link]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: switchbrew/libnx
+          ref: 846b36ed45ee65afaafc683edc77cb115b58c689
+          path: build/libnx
+          persist-credentials: false
+      - name: Build only the standalone NRO
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/build/libnx"
+          make -C build/libnx/nx -j4 install
+          make -C probes/studio-link
+          sha256sum probes/studio-link/StudioLink.nro
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: probes/studio-link/StudioLink.nro
+          archive: false
+          if-no-files-found: error

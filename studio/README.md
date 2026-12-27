@@ -1,8 +1,10 @@
 # Studio Switch
 
-Experimental automatic Studio Display connection for games on Horizon 23.x.
-The earlier Studio Picture experiment showed a direct 1080p picture.
-Game operation, display speakers and charging must be verified separately.
+**0.2.1 is a diagnostic video build. Save progress before any test.**
+0.2.0 showed a game at 1080p but HOME became unresponsive. Unplugging
+restored the handheld screen without clearing the freeze. Disable 0.2.0.
+The cause is unknown. This isolation build drops all audio-service calls
+and permission. It does not attempt to route game sound to USB.
 
 ## Install and recovery
 
@@ -14,8 +16,7 @@ controller. The first version requires one unplugged second after startup,
 wake or a failed attempt. Allow about 20 seconds after boot before plugging in.
 
 - To disable automatic switching, open Studio Switch and press A. Recheck
-  the status. The preference persists across reboots. X cycles the audio
-  preference for the next attachment. Plus closes the app.
+  the status. The preference persists across reboots. Plus closes the app.
 - If startup fails, expose the SD card via Hekate USB Tools, remove
   `atmosphere/contents/4200000000534450/flags/boot2.flag`, eject and reboot.
   This prevents the service from launching. Removing only

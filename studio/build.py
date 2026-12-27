@@ -35,7 +35,7 @@ run(tools/"elf2nso",service,stage/"main")
 run(tools/"npdmtool","config.json",stage/"main.npdm")
 run(tools/"build_pfs0",stage,title/"exefs.nsp")
 control=compile_target("control","controller.c")
-run(tools/"nacptool","--create","Studio Switch","Switchlens fork","0.2.0",root/"control.nacp")
+run(tools/"nacptool","--create","Studio Switch","Switchlens fork","0.2.1",root/"control.nacp")
 run(tools/"elf2nro",control,app/"StudioSwitch.nro","--icon="+str(nx/"default_icon.jpg"),
     "--nacp="+str(root/"control.nacp"))
 (app/"enabled.flag").write_bytes(b"1")

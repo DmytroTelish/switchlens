@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "engine.h"
 #include "power.h"
+#include "shared.h"
 #include <assert.h>
 
 typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes; bool active; } Counts;
@@ -193,6 +194,13 @@ static void powerEvents(void) {
     assert(actionFresh(250,750) && !actionFresh(250,751));
 }
 int main(void) {
+    Status s={.charging=true,.role=2};
+    assert(!reportsCharging(&s));
+    s.role=0; assert(!reportsCharging(&s));
+    s.role=1; assert(reportsCharging(&s));
+    s.power_rc=1; assert(!reportsCharging(&s));
+    s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
+    s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     powerEvents();
     identity(); recovery(); audio(); glitches(); power();
     puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, audio and power tests.");

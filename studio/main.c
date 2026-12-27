@@ -43,7 +43,7 @@ static unsigned current_generation;
 static Engine engine;
 static Input in;
 static Status status;
-static Result battery_init,audio_init;
+static Result battery_init;
 static uint32_t last_io;
 static bool suspended(void) {
     return atomic_load(&quiet) || atomic_load(&generation)!=current_generation;
@@ -93,7 +93,7 @@ static Result initialize(void) {
     if ((rc=i2cInitialize())) return rc;
     if ((rc=i2cOpenSession(&chip,I2cDevice_Bm92t30mwv))) return rc;
     battery_init=psmInitialize();
-    audio_init=audctlInitialize();
+    in.preference=LeaveSystem;
     return 0;
 }
 
@@ -209,13 +209,9 @@ uint32_t studioPolicy(uint8_t value) {
 }
 
 uint32_t studioRoute(uint8_t target) {
-    if (suspended() || audio_init) return Skipped;
-    AudioTarget current=AudioTarget_Invalid;
-    Result rc=audctlGetActiveOutputTarget(&current);
-    if (rc || (unsigned)current!=in.audio || suspended()) return rc?rc:Skipped;
-    if (target==USBRoute && (!displayMatch(&in) || !in.usb.audio)) return Skipped;
-    if (target!=USBRoute && target!=TVRoute && target!=InternalRoute) return Skipped;
-    return audctlSetOutputTarget((AudioTarget)target);
+    // Video isolation build. No audio client, queries or route changes.
+    (void)target;
+    return Skipped;
 }
 
 static void health(void) {
@@ -226,14 +222,6 @@ static void health(void) {
     in.charging=charge.battery_charging;
     status.volume=status.mute=0;
     status.audio_info_rc=Skipped;
-    if (!in.audio_rc && in.audio && !suspended()) {
-        s32 volume=0; bool mute=false;
-        status.audio_info_rc=audctlGetTargetVolume(&volume,(AudioTarget)in.audio);
-        if (!status.audio_info_rc && !suspended())
-            status.audio_info_rc=audctlIsTargetMute(&mute,(AudioTarget)in.audio);
-        status.volume=volume;
-        status.mute=mute;
-    }
     struct { u32 x,y; } size={0};
     if (in.port.mode && !suspended() && !serviceDispatchOut(&omm,50,size)) {
         status.width=size.x; status.height=size.y;
@@ -250,10 +238,6 @@ static void update(void) {
     in.usb=(UsbMatch){0};
     if (!in.port.rc && in.port.data==1 && (in.port.status&0x80))
         in.usb=identify();
-    if (suspended()) return;
-    AudioTarget current=AudioTarget_Invalid;
-    in.audio_rc=audio_init?audio_init:audctlGetActiveOutputTarget(&current);
-    in.audio=(uint8_t)current;
 }
 
 static const char *message(void) {
@@ -355,8 +339,6 @@ int main(void) {
         uint64_t ms=nowMs();
         if (ms>=next_config) {
             in.enabled=option(ENABLE_PATH)==1;
-            int v=option(AUDIO_PATH);
-            in.preference=v==-1?PreferUSB:v;
             next_config=ms+1000;
         }
         update();

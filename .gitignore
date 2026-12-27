@@ -9,3 +9,5 @@ dist/
 *.nacp
 *.map
 *.npdm
+
+.worktrees/

@@ -12,12 +12,24 @@ enum {
 // Restrict the experiment to an already powered, self-powered-partner
 // connection like the one observed by Studio Probe. This is not device ID.
 static bool sameHost(const Port *p) {
+    if (p->allow_input_power && p->power.power==1) {
+        const unsigned sink=Attached|Host|Safe|0x4000;
+        return !p->rc && (p->status & (sink|Role|Source|Vbus|Fault))==sink && p->data==1;
+    }
     const uint16_t want = Attached | Host | Safe | Source | Vbus;
     return !p->rc && (p->status & (want | Role | Fault)) == want &&
            p->power.power == 2 && p->data == 1;
 }
 
 static bool selfPowered(const Port *p) {
+    if (p->allow_input_power && p->power.power==1) {
+        const PowerState *s=&p->power;
+        // Observe an existing fixed PD contract. Never request one.
+        return s->charger==1 && !(s->pdo>>30) && (s->rdo>>28)>0 &&
+               (s->rdo>>28)<=7 && s->voltage>=5000 &&
+               ((s->pdo>>10)&1023)*50==s->voltage &&
+               ((s->rdo>>10)&1023)>0 && ((s->rdo>>10)&1023)<=(s->pdo&1023);
+    }
     return p->power.voltage == 5000 && !(p->power.pdo >> 30) &&
            ((p->power.pdo >> 10) & 1023) == 100 &&
            (p->power.rdo >> 28) == 1 && (p->power.rdo & (1u<<25)) &&
@@ -44,7 +56,7 @@ uint8_t linkPin(const uint8_t msg[5]) {
 }
 
 bool linkAttached(const LinkTest *t, const Port *p) {
-    return sameHost(p) && selfPowered(p) && !p->cradle &&
+    return sameHost(p) && selfPowered(p) && !p->cradle && p->power.power==t->initial_role &&
            (p->status & Side) == t->side && p->power.pdo == t->pdo && p->power.rdo == t->rdo;
 }
 
@@ -104,6 +116,7 @@ static void arm(LinkTest *t, const Port *p, uint64_t now, bool press) {
     if (!t->timing) {
         t->timing = true;
         t->side = p->status & Side;
+        t->initial_role = p->power.power;
         t->pdo = p->power.pdo;
         t->rdo = p->power.rdo;
         t->since = now;
@@ -184,7 +197,7 @@ void linkStep(LinkTest *t, const Port *p, uint64_t now, bool press, bool cancel)
         } else if (!t->initial_result && !t->busy_seen &&
                    !memcmp(t->before, t->caps, 5)) {
             stop(t, "Could not confirm fresh capabilities", now);
-        } else if (!(t->pin = linkPin(t->caps))) {
+        } else if (!(t->pin = linkPin(t->caps)) || (t->require_c && t->pin!=PinC)) {
             stop(t, "No valid sink with pins C or D", now);
         } else {
             uint8_t verify[5] = {0};

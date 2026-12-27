@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include "../probes/studio-link/link_test.h"
+
+enum { AppleVendor=0x05ac, StudioProduct=0x1114, USBRoute=4, TVRoute=3,
+       InternalRoute=1, PreferUSB=0, PreferInternal=1, LeaveSystem=2 };
+typedef struct {
+    uint32_t rc, id;
+    uint16_t vendor, product;
+    unsigned devices, interfaces, protocol;
+    bool audio;
+} UsbMatch;
+typedef struct {
+    Port port;
+    UsbMatch usb;
+    uint32_t policy_rc, audio_rc, battery;
+    uint8_t policy, preference, audio;
+    bool enabled, sleeping, power_valid, charging;
+} Input;
+typedef enum { WatchingPort, Handshaking, SwitchingTV, Playing, Restoring,
+               ClearingDP, WaitReplug } Stage;
+typedef struct {
+    bool tracking, net_gain;
+    uint32_t first;
+    uint64_t since;
+} Trend;
+typedef struct {
+    Stage stage;
+    LinkTest link;
+    Trend trend;
+    uint32_t usb_id, tv_rc, restore_rc, audio_set_rc, restores;
+    uint64_t started, since, lost, retry, played, last, unplug;
+    bool owned, tried_audio, sleeping, usb_seen;
+    uint8_t previous_audio, requested_audio;
+    const char *reason;
+} Engine;
+
+bool displayMatch(const Input *in);
+uint32_t studioPolicy(uint8_t value);
+uint32_t studioRoute(uint8_t target);
+void step(Engine *e,const Input *in,uint64_t ms);

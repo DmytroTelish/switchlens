@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "engine.h"
+
+bool displayMatch(const Input *in) {
+    const UsbMatch *u=&in->usb;
+    return !u->rc && u->devices==1 && u->vendor==AppleVendor && u->product==StudioProduct;
+}
+
+static bool same(const Engine *e,const Input *in) {
+    return displayMatch(in) && in->usb.id==e->usb_id && linkAttached(&e->link,&in->port);
+}
+
+static void stage(Engine *e,Stage next,uint64_t ms,const char *why) {
+    e->stage=next;
+    e->since=ms;
+    e->lost=0;
+    e->reason=why;
+}
+
+static void measure(Trend *t,const Input *in,uint64_t ms) {
+    if (!in->power_valid || !in->charging || in->port.power.power!=1 ||
+        in->battery>100000) {
+        *t=(Trend){0};
+        return;
+    }
+    if (!t->tracking) *t=(Trend){.tracking=true,.first=in->battery,.since=ms};
+    t->net_gain=ms-t->since>=300000 && in->battery>=t->first+100;
+}
+
+static void audio(Engine *e,const Input *in,bool release) {
+    if (in->audio_rc || !in->audio) return;
+    if (e->requested_audio) {
+        // Respect subsequent user/system selection, including a headset.
+        if (in->audio!=e->requested_audio) e->requested_audio=0;
+        else if (release) {
+            e->audio_set_rc=studioRoute(e->previous_audio);
+            if (!e->audio_set_rc) e->requested_audio=0;
+        }
+        return;
+    }
+    if (release || e->tried_audio) return;
+    e->tried_audio=true;
+    if (in->audio!=TVRoute || in->preference==LeaveSystem) return;
+    const uint8_t want=in->preference==PreferInternal ? InternalRoute : USBRoute;
+    if (want==USBRoute && !in->usb.audio) return;
+    e->previous_audio=in->audio;
+    e->audio_set_rc=studioRoute(want);
+    if (!e->audio_set_rc) e->requested_audio=want;
+}
+
+static void release(Engine *e,const Input *in,uint64_t ms,const char *why) {
+    if (e->stage==Playing) e->played=ms-e->started;
+    if (!same(e,in)) e->link.interrupted=true;
+    e->retry=0;
+    stage(e,Restoring,ms,why);
+}
+
+static void restore(Engine *e,const Input *in,uint64_t ms) {
+    if (!same(e,in)) e->link.interrupted=true;
+    if (in->policy_rc) return; // OMM remains usable if USB status fails.
+    if (in->port.cradle || (in->policy!=2 && in->policy!=0)) {
+        e->owned=false;
+        e->requested_audio=0;
+        stage(e,WaitReplug,ms,"External mode owner");
+        return;
+    }
+    audio(e,in,true);
+    if (e->owned && in->policy==2) {
+        if (ms>=e->retry) {
+            e->restore_rc=studioPolicy(0);
+            ++e->restores;
+            e->retry=ms+(e->restores<3?300:3000);
+        }
+        return; // Require a fresh readback.
+    }
+    e->owned=false;
+    if (in->port.mode && ms-e->since<5000) return;
+    if (!e->link.interrupted && !in->port.mode && e->link.attempted) {
+        e->link.phase=Stopping;
+        e->link.last_tick=e->link.since=ms;
+        stage(e,ClearingDP,ms,e->reason);
+    } else stage(e,WaitReplug,ms,e->reason);
+}
+
+void step(Engine *e,const Input *in,uint64_t ms) {
+    const Port *p=&in->port;
+    if (in->sleeping) {
+        e->sleeping=true;
+        return; // No hardware or file operations during a power transition.
+    }
+    if (e->sleeping) {
+        e->sleeping=false;
+        e->link.interrupted=true;
+        release(e,in,ms,"Replug after wake");
+    }
+    const bool detached=!p->rc && !(p->status&0x80) && !p->dp && !p->data && !p->power.power;
+    bool eligible=in->enabled && !in->policy_rc && !in->policy && displayMatch(in);
+    switch (e->stage) {
+    case WatchingPort: {
+        if (e->link.phase==NeedUnplug) {
+            linkStep(&e->link,p,ms,false,false);
+            return;
+        }
+        if (!eligible || (e->usb_seen && in->usb.id!=e->usb_id)) {
+            e->usb_seen=false;
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
+            return;
+        }
+        e->usb_id=in->usb.id;
+        e->usb_seen=true;
+        e->link.require_c=true;
+        linkStep(&e->link,p,ms,e->link.phase==Armed,false);
+        if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);
+        else if (e->link.attempted) {
+            e->played=e->restores=0;
+            e->trend=(Trend){0};
+            e->tried_audio=false;
+            e->previous_audio=e->requested_audio=0;
+            e->tv_rc=e->restore_rc=e->audio_set_rc=Skipped;
+            stage(e,Handshaking,ms,"DisplayPort negotiation");
+        }
+        break;
+    }
+    case Handshaking:
+        if (!same(e,in)) {
+            stage(e,WaitReplug,ms,"Connection changed");
+            break;
+        }
+        linkStep(&e->link,p,ms,false,!eligible);
+        if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);
+        else if (e->link.ready_seen && e->link.phase==Stopping && eligible) {
+            e->tv_rc=studioPolicy(2);
+            e->owned=e->tv_rc!=Skipped; // A transport error may follow a successful write.
+            if (e->tv_rc) release(e,in,ms,"TV request failed");
+            else stage(e,SwitchingTV,ms,"Waiting for TV mode");
+        }
+        break;
+    case SwitchingTV:
+    case Playing:
+        if (!in->enabled || (!p->rc && (!(p->status&0x80) || p->cradle)) ||
+            (!in->usb.rc && in->usb.devices && in->usb.id!=e->usb_id)) {
+            release(e,in,ms,!in->enabled?"Disabled":"Connection changed");
+            break;
+        }
+        if (!same(e,in) || (p->dp&0x8080)!=0x8080 || in->policy_rc) {
+            if (!e->lost) e->lost=ms;
+            if (!same(e,in)) e->link.interrupted=true;
+            if (ms-e->lost>=1000) release(e,in,ms,"Lost display signal");
+            break;
+        }
+        e->lost=0;
+        if (in->policy!=2 || (e->stage==Playing && !p->mode)) {
+            release(e,in,ms,"Policy changed");
+        } else if (e->stage==SwitchingTV) {
+            if (p->mode==1) {
+                e->started=ms;
+                stage(e,Playing,ms,"TV mode confirmed");
+            } else if (ms-e->since>=12000) release(e,in,ms,"TV mode timeout");
+        } else {
+            e->played=ms-e->started;
+            measure(&e->trend,in,ms);
+            if (e->played>=1000) audio(e,in,false);
+        }
+        break;
+    case Restoring:
+        restore(e,in,ms);
+        break;
+    case ClearingDP:
+        if (!same(e,in)) stage(e,WaitReplug,ms,"Connection changed");
+        else {
+            linkStep(&e->link,p,ms,false,false);
+            if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.cleanup);
+        }
+        break;
+    case WaitReplug:
+        if (detached && !in->policy_rc && !in->policy && !p->mode) {
+            e->link=(LinkTest){0};
+            e->usb_seen=false;
+            stage(e,WatchingPort,ms,"Ready for new connection");
+        }
+        break;
+    }
+}

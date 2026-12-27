@@ -8,6 +8,7 @@ typedef struct {
     uint32_t rc, data, mode, cradle;
     PowerState power;
     uint16_t status, dp;
+    bool allow_input_power;
 } Port;
 
 typedef enum {
@@ -26,7 +27,8 @@ typedef struct {
     uint16_t side, initial_result;
     uint32_t pdo, rdo;
     uint8_t before[5], caps[5], pin;
-    bool timing, busy_seen, attempted, ready_seen, interrupted;
+    bool timing, busy_seen, attempted, ready_seen, interrupted, require_c;
+    uint32_t initial_role;
     const char *result, *cleanup;
 } LinkTest;
 

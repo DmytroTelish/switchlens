@@ -7,6 +7,8 @@ static unsigned reads, writes, resets, errors;
 static uint8_t policy;
 static uint64_t now, abort_at;
 static uint64_t clockMs(void) { return now; }
+static uint64_t switch_at;
+static bool inConsole(void) { return now>=switch_at; }
 static bool cancelled(void) { return now>=abort_at; }
 static void pauseMs(unsigned ms) { now+=ms; }
 static uint32_t readPolicy(uint8_t *v) {
@@ -58,5 +60,13 @@ int main(void) {
     s=simulate(6,0,20000); assert(policy==2 && s.after==2 && resets==3);
     s=simulate(7,0,20000); assert(!policy && !s.after && resets==2);
     s=simulate(8,0,20000); assert(policy==1 && s.after==1 && !resets);
+    switch_at=4340;
+    s=simulate(0,0,20000);
+    assert(s.view==4340 && s.end==14340 && policy==0);
+    switch_at=18000;
+    s=simulate(0,0,20000);
+    assert(s.end==15000 && s.view==5000 && !policy);
+    s=simulate(0,0,1000);
+    assert(s.end==1000 && !policy);
     puts("Passed timer, cancellation, policy preconditions, failed writes, readback and restore tests.");
 }

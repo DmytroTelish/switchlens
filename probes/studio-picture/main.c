@@ -13,7 +13,9 @@ static Service omm;
 static Result policy_rc, thread_rc=PicSkipped;
 static uint8_t original=PicUnknown;
 static PictureReport report;
-static bool ran, saw_tv, quit;
+static bool ran, quit;
+static atomic_bool saw_tv;
+static bool inConsole(void) { return atomic_load(&saw_tv); }
 static atomic_bool cancel_request, finished;
 static uint64_t allowed_until;
 static char saved[80]="No log saved.";
@@ -54,6 +56,8 @@ static void note(const Port *p, LinkAction a, Result rc, const uint8_t *caps) {
     if (!rc && caps && caps[0]==4) e->vdo=le32(caps+1);
 }
 
+#include "observe_picture.h"
+
 #define DIRECTORY "sdmc:/switch/StudioPicture"
 static bool saveLog(char *path, size_t size) {
     if (mkdir(DIRECTORY,0755) && errno!=EEXIST) return false;
@@ -65,18 +69,21 @@ static bool saveLog(char *path, size_t size) {
         if (!f) { close(fd); return false; }
         fputs("ms,action,port_rc,action_rc,status1,dp,mode,cradle,vdo,pin,policy_rc,original,"
               "thread_rc,read_rc,before,tv_rc,during_rc,during,reset_rc,tries,final_rc,after,"
-              "start_ms,duration_ms,saw_tv,result,cleanup\n",f);
+              "start_ms,duration_ms,saw_tv,lead_ms,mode_ms,max_gap_ms,size_rc,word1,word2,result,cleanup\n",f);
         for (unsigned j=count>Rows?count-Rows:0; j<count; ++j) {
             PictureEntry *e=&history[j%Rows];
             Port *p=&e->port;
             fprintf(f,"%llu,%s,%08x,%08x,%04x,%04x,%u,%u,%08x,%02x,%08x,%u,"
-                    "%08x,%08x,%u,%08x,%08x,%u,%08x,%u,%08x,%u,%llu,%llu,%d,\"%s\",\"%s\"\n",
+                    "%08x,%08x,%u,%08x,%08x,%u,%08x,%u,%08x,%u,%llu,%llu,%d,%llu,%llu,%llu,%08x,%u,%u,\"%s\",\"%s\"\n",
                 (unsigned long long)e->ms,actions[e->action],p->rc,e->rc,p->status,p->dp,
                 p->mode,p->cradle,e->vdo,e->pin,policy_rc,original,thread_rc,
                 report.initial_rc,report.before,report.tv_rc,report.during_rc,report.during,
                 report.reset_rc,report.tries,report.final_rc,report.after,
                 (unsigned long long)(report.start ? report.start-start_ms : 0),
-                (unsigned long long)(report.end-report.start),saw_tv,
+                (unsigned long long)(report.end-report.start),inConsole(),
+                (unsigned long long)(report.view ? report.view-report.start : 0),
+                (unsigned long long)tv_observed_at,(unsigned long long)max_interval,
+                display_rc,display_size.first,display_size.second,
                 test.result?test.result:"No link result",test.cleanup?test.cleanup:"No exit result");
         }
         bool ok=!ferror(f);
@@ -126,7 +133,7 @@ static void draw(const Port *p) {
         case Finished: hint="Unplug now. X saves the log. Then press + to exit.";break;
         default: hint="Please wait. Keep the app open. B cancels.";break;
     }
-    printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO PICTURE     /     Direct display test        0.1.0\x1b[0m\n\n");
+    printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO PICTURE     /     Direct display test        0.1.1\x1b[0m\n\n");
     printf("  Connect only the Studio Display input. No dock or hub.\n");
     printf("  The console screen may go black briefly. Avoid Home and sleep.\n\n");
     printf("\x1b[33m  %s\x1b[0m\n\n",hint);
@@ -167,48 +174,58 @@ static void picture(PadState *pad) {
         test.interrupted=true;
     if (test.interrupted || !active || (down&HidNpadButton_B) || !stillReady(&p)) return;
 
-    Thread worker;
+    Thread monitor,worker;
     ran=true;
-    allowed_until=clockMs()+300;
-    thread_rc=threadCreate(&worker,policyWorker,NULL,NULL,0x4000,0x2c,-2);
+    const Port expected=p;
+    thread_rc=startWorker(&monitor,monitorPort,(void*)&expected);
     if (thread_rc) return;
-    thread_rc=threadStart(&worker);
-    if (thread_rc) { threadClose(&worker); return; }
-
-    uint64_t begin=clockMs(), last=begin;
+    allowed_until=clockMs()+300;
+    while (!atomic_load(&monitor_started) && clockMs()<allowed_until) pauseMs(2);
+    if (!atomic_load(&monitor_started) || cancelled()) {
+        thread_rc=PicSkipped;
+    } else {
+        thread_rc=startWorker(&worker,policyWorker,NULL);
+    }
     unsigned seconds=10;
-    while (!atomic_load(&finished)) {
+    uint64_t first_tv=0;
+    while (!thread_rc && !atomic_load(&finished)) {
         active=pump(pad,&down);
-        p=sample();
-        note(&p,NoAction,0,NULL);
+        uint32_t mode=appletGetOperationMode();
+        atomic_store(&current_mode,mode);
         uint64_t now=clockMs();
-        if (!p.rc && p.mode==AppletOperationMode_Console) saw_tv=true;
-        if (now-last>500 || !linkAttached(&test,&p)) test.interrupted=true;
-        last=now;
-        if (!active || (down&HidNpadButton_B) || test.interrupted || !stillReady(&p))
-            atomic_store(&cancel_request,true);
-        unsigned elapsed=(unsigned)((now-begin)/1000);
-        if (!cancelled() && elapsed<10 && seconds!=10-elapsed) {
-            seconds=10-elapsed;
-            showBars(seconds);
+        if (!active || (down&HidNpadButton_B)) atomic_store(&cancel_request,true);
+        if (!cancelled() && mode==AppletOperationMode_Console && !first_tv) {
+            first_tv=now;
+            tv_observed_at=now-start_ms;
+            atomic_store(&saw_tv,true);
+            showBars(10);
+            if (!atomic_load(&finished)) displayReadback();
+        }
+        if (!cancelled() && first_tv) {
+            unsigned elapsed=(unsigned)((now-first_tv)/1000);
+            if (elapsed<10 && seconds!=10-elapsed) {
+                seconds=10-elapsed;
+                showBars(seconds);
+            }
         }
         pauseMs(40);
     }
-    threadWaitForExit(&worker);
-    threadClose(&worker);
-
-    // Let the applet observe the return to handheld before issuing DP exit.
+    if (!thread_rc) joinWorker(&worker);
+    // Continue independent monitoring during the return to handheld. A slow
+    // applet mode event alone says nothing about physical disconnection.
     uint64_t limit=clockMs()+1500;
-    while (true) {
+    do {
         pump(pad,&down);
-        p=sample();
-        note(&p,NoAction,0,NULL);
-        uint64_t now=clockMs();
-        if (now-last>500 || !linkAttached(&test,&p)) test.interrupted=true;
-        last=now;
-        if (test.interrupted || !p.mode || now>=limit) break;
+        uint32_t mode=appletGetOperationMode();
+        atomic_store(&current_mode,mode);
+        if (mode==0) break;
         pauseMs(40);
-    }
+    } while (clockMs()<limit);
+    atomic_store(&monitor_stop,true);
+    joinWorker(&monitor);
+    p=sample();
+    note(&p,NoAction,0,NULL);
+    if (lost_observation || !linkAttached(&test,&p) || p.mode) test.interrupted=true;
     test.since=test.last_tick=clockMs()-start_ms;
 }
 

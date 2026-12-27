@@ -55,6 +55,7 @@ static bool live(void) {
            s.stage==Playing && s.policy==2 && s.mode==1 && (s.dp&0x8080)==0x8080;
 }
 static bool foreground(void) {
+    running=running && appletMainLoop();
     return running && appletGetFocusState()==AppletFocusState_InFocus;
 }
 static Candidate describe(const UsbHsInterface *u) {
@@ -62,7 +63,7 @@ static Candidate describe(const UsbHsInterface *u) {
     return (Candidate){.vid=u->device_desc.idVendor,.pid=u->device_desc.idProduct,
         .cfg=u->config_desc.bConfigurationValue,.device=u->deviceID,.num=i.bInterfaceNumber,
         .alt=i.bAlternateSetting,.cls=i.bInterfaceClass,.sub=i.bInterfaceSubClass,
-        .protocol=i.bInterfaceProtocol};
+        .protocol=i.bInterfaceProtocol,.handle=u->inf.ID};
 }
 
 // Never borrow a session from an active driver. Require one attached
@@ -94,12 +95,15 @@ static UsbHsInterface *findStream(unsigned number,uint32_t *id,bool first) {
     rc=usbHsQueryAvailableInterfaces(&filter,available,sizeof(available),&count);
     recordLab("query available interface=%u rc=%08X count=%d",number,rc,(int)count);
     if (rc || count<1 || count>=24) return NULL;
+    UsbHsInterface *result=NULL;
     for (s32 i=0;i<count;i++) {
         Candidate c=describe(&available[i]);
-        if (acceptStream(c,*id) && c.num==number && available[i].inf.ID==all[found].inf.ID)
-            return &available[i];
+        if (c.device!=*id || c.vid!=AppleVendor || c.pid!=StudioProduct) return NULL;
+        if (c.num!=number) continue;
+        if (result || !availableStream(describe(&all[found]),c)) return NULL;
+        result=&available[i];
     }
-    return NULL;
+    return result;
 }
 
 // libnx usbhs.c commands 5/7 with a finite wait. The ONLY request is
@@ -121,7 +125,7 @@ static Result fetchConfig(UsbHsClientIfSession *s,u16 bytes) {
                        .buffers={{&r,sizeof(r)}});
     if (rc) { timeout=true;return rc; }
     if (r.res || r.transferredSize!=bytes) return r.res?r.res:Skipped;
-    armDCacheInvalidate(cache,sizeof(cache));
+    armDCacheFlush(cache,sizeof(cache));
     return 0;
 }
 
@@ -165,7 +169,7 @@ static void inspect(UsbHsClientIfSession *s,unsigned num) {
                 num,alt,e.bEndpointAddress,e.bmAttributes,e.wMaxPacketSize,e.bInterval,play);
         }
     }
-    if (timeout) return;
+    if (timeout || !foreground()) return;
     rc=usbHsIfGetInterface(s,&info);
     recordLab("after interface=%u rc=%08X alt=%u",num,rc,info.interface_desc.bAlternateSetting);
     if (rc || info.interface_desc.bAlternateSetting) timeout=true;
@@ -202,12 +206,13 @@ int main(void) {
     recordLab("start formats=0.2.0 host=%08X",host_rc);
     AudioCheck audio={.active="Unknown",.output="Unknown",.test="Press Y"};
     uint64_t next=0;
-    while ((running=appletMainLoop())) {
-        padUpdate(&pad);
+    while (running) {
         if (!foreground()) { svcSleepThread(100000000);continue; }
+        padUpdate(&pad);
         u64 down=padGetButtonsDown(&pad);
         if (down&(HidNpadButton_Plus|HidNpadButton_Minus)) break;
         if (down&HidNpadButton_A) scan();
+        if (!foreground()) continue;
         if (!timeout && (down&HidNpadButton_Y)) audio=checkAudio(1);
         if (labNow()>=next || down) {
             bool ready=live();

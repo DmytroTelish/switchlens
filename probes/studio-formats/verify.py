@@ -6,6 +6,8 @@ for unsafe in ("usbHsIfSet", "usbHsIfReset","usbHsIfOpenUsbEp","audctl", "i2c", 
     assert unsafe not in code
 assert code.count("usbHsAcquireUsbIf(")==1 and code.count("usbHsIfClose(")==1
 assert "usbHsQueryAvailableInterfaces" in code and "req={0x80,6,0x0200,0,bytes" in code
+assert "running && appletMainLoop()" in code and "while (running)" in code
+assert "if (!u || !foreground())" in code and "if (timeout || !foreground()) return;" in code
 if len(sys.argv)>1:
     data=Path(sys.argv[1]).read_bytes()
     assert data[16:20]==b"NRO0" and b"STUDIO LAB" in data and b"USB audio formats" in data

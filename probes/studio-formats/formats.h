@@ -6,11 +6,18 @@
 
 typedef struct {
     uint32_t vid,pid,cls,sub,protocol,cfg,num,alt,device;
+    int32_t handle;
 } Candidate;
 static inline bool acceptStream(Candidate c,uint32_t device) {
     return c.device==device && c.vid==0x05ac && c.pid==0x1114 &&
         c.cls==1 && c.sub==2 && c.protocol==32 && c.cfg==1 && !c.alt &&
         (c.num==3 || c.num==4);
+}
+
+// QueryAll returns -1 for every handle. Only QueryAvailable supplies a usable one.
+static inline bool availableStream(Candidate seen,Candidate freeStream) {
+    return acceptStream(seen,seen.device) && acceptStream(freeStream,seen.device) &&
+        seen.num==freeStream.num && freeStream.handle>=0;
 }
 
 typedef struct {

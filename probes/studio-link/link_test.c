@@ -14,7 +14,7 @@ enum {
 static bool sameHost(const Port *p) {
     if (p->allow_input_power && p->power.power==1) {
         const unsigned sink=Attached|Host|Safe|0x4000;
-        return !p->rc && (p->status & (sink|Role|Source|Vbus|Fault))==sink && p->data==1;
+        return !p->rc && !(p->status & 8) && (p->status & (sink|Role|Source|Vbus|Fault))==sink && p->data==1;
     }
     const uint16_t want = Attached | Host | Safe | Source | Vbus;
     return !p->rc && (p->status & (want | Role | Fault)) == want &&

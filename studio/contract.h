@@ -9,7 +9,7 @@ typedef struct {
 static inline bool readOffers(const Port *p) {
     // The cached input offer list remains readable while DP is busy.
     // linkCanAct still refuses all commands until Busy clears.
-    return !p->rc && p->power.power==1 && p->power.charger==1 && (p->status&0x1483)==0x0480;
+    return !p->rc && p->power.power==1 && p->power.charger==1 && (p->status&0x148b)==0x0480;
 }
 static inline bool qualifyInput(Port *p,const Supply *ps,const uint32_t offers[7]) {
     // Normalize a local observation only. No requests or power settings.

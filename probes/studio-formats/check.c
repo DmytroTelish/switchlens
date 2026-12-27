@@ -26,6 +26,14 @@ int main(void) {
     bytes[15]=1;assert(parseFormats(bytes,sizeof(bytes),3,&fs) && !fs.n);
     Candidate c={.vid=0x05ac,.pid=0x1114,.cls=1,.sub=2,.protocol=32,.cfg=1,.num=3,.device=17};
     assert(acceptStream(c,17));
+    c.handle=-1;
+    Candidate a=c;
+    a.handle=33;
+    assert(availableStream(c,a));
+    assert(!availableStream(c,c));
+    a.num=4; assert(!availableStream(c,a)); a.num=3;
+    a.device++; assert(!availableStream(c,a)); a.device--;
+    a.alt=1; assert(!availableStream(c,a));
     assert(!acceptStream(c,18));
     c.alt=1;assert(!acceptStream(c,17));c.alt=0;
     c.num=0;assert(!acceptStream(c,17));c.num=4;assert(acceptStream(c,17));

@@ -169,6 +169,25 @@ static void poweredWake(void) {
     wakeSource();advance(3500);assert(c.tv_requests==2);
     in.port.mode=1;advance(1500);assert(c.active && in.policy==2);
     detach();assert(!in.policy && c.restores==2);
+    for (unsigned k=0;k<3;k++) {
+        wakeSource();
+        for (unsigned j=0;j<80 && e.link.phase!=Armed;j++) advance(50);
+        assert(e.link.phase==Armed && e.wake_until);
+        if (k==0) in.port.power=(PowerState){1,1,5000,1500,0x36019096,0x10025896};
+        if (k==1) tick+=600;
+        if (k==2) in.port.status|=8;
+        advance(50);
+        assert(e.stage==WaitReplug && !e.wake_until);
+        plug(); advance(30000);
+        assert(c.tv_requests==1 && c.dp_commands==3);
+    }
+    wakeSource();
+    for (unsigned j=0;j<80 && e.stage!=Handshaking;j++) advance(50);
+    assert(e.stage==Handshaking && c.dp_commands==4);
+    in.port.status|=8;
+    assert(!linkCanAct(&e.link,&in.port,ReadCaps,0));
+    advance(30000);
+    assert(c.tv_requests==1 && c.dp_commands==4 && e.stage==WaitReplug);
     wakeSource();reject=1;advance(45000);
     assert(c.tv_requests==1 && c.dp_commands==4 && !in.policy);
     for (int k=0;k<12;k++) {

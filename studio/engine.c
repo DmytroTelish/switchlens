@@ -132,7 +132,9 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             (!in->policy_rc && (p->cradle || (in->policy && !e->owned))) ||
             (!p->rc && ((p->status&3) || (p->status&0x80 && (p->status&0x800)!=e->wake_side))) ||
             (!in->usb.rc && in->usb.devices && !displayMatch(in)) ||
-            (e->stage==WatchingPort && (!matching || in->usb.id!=e->usb_id))) {
+            (e->stage==WatchingPort && (!matching || in->usb.id!=e->usb_id ||
+                !actionFresh(e->link.last_tick,ms) ||
+                (e->link.timing && !linkAttached(&e->link,p))))) {
             e->wake_until=0;
             if (e->stage==WatchingPort || e->stage==WaitReplug)
                 stage(e,WaitReplug,ms,"Powered retry unavailable. Replug.");

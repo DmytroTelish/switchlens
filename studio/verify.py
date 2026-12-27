@@ -27,7 +27,7 @@ if len(sys.argv)>1:
     assert (root/MODULE/"flags/boot2.flag").read_bytes()==b""
     assert (root/APP/"enabled.flag").read_bytes()==b"1"
     app=(root/APP/"StudioSwitch.nro").read_bytes()
-    assert b"VIDEO TEST" in app and b"X  Audio" not in app
+    assert b"POWERED TV" in app and b"X  Audio" not in app
     assert app[16:20]==b"NRO0" and b"STUDIO SWITCH" in app
     off=struct.unpack_from("<I",app,24)[0]
     assert app[off:off+4]==b"ASET"

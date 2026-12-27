@@ -1,19 +1,19 @@
 # Studio Switch
 
-**0.2.1 is a diagnostic video build. Save progress before any test.**
-0.2.0 showed a game at 1080p but HOME became unresponsive. Unplugging
-restored the handheld screen without clearing the freeze. Disable 0.2.0.
-The cause is unknown. This isolation build drops all audio-service calls
-and permission. It does not attempt to route game sound to USB.
+**0.2.2 is an experimental powered wake build. Save progress before testing.**
+The initial 0.2.0 service showed a picture but froze on HOME. Disable that
+version. The cause remains unknown. 0.2.1 removed the audio service and
+permission, and passed HOME and game resume. 0.2.2 keeps audio control out
+of the boot service. Game sound through the display is still unresolved.
 
 ## Install and recovery
 
-Save your work. Use only `StudioSwitch.zip` from the Studio Switch workflow.
+Save your work. Use only `StudioSwitch.zip` from the powered video workflow.
 The four files go at the SD root with their paths preserved. Never run the
 AR service, another TV override or Studio Link/Picture at the same time.
 This service does not emulate controllers. Use detached Joy-Cons or a wireless
-controller. The first version requires one unplugged second after startup,
-wake or a failed attempt. Allow about 20 seconds after boot before plugging in.
+controller. Boot unplugged and allow 30 seconds before connecting.
+After a failed attempt, disconnect for at least three seconds before retrying.
 
 - To disable automatic switching, open Studio Switch and press A. Recheck
   the status. The preference persists across reboots. Plus closes the app.
@@ -27,21 +27,22 @@ wake or a failed attempt. Allow about 20 seconds after boot before plugging in.
 
 ## Field test
 
-1. Verify HOME on the same title screen with the boot flag absent after
-   reboot. If that freezes, stop. Do not run an extended session.
-2. Only with the diagnostic build, boot unplugged. Wait 30 seconds.
-   Check HOME with no display. On the HOME screen, connect the display.
-   Move the cursor, open and close Settings, then unplug and recheck.
-3. If responsive, use the same game and controller. Connect at the title
-   screen, wait for a picture, press HOME and return. Unplug and recheck.
-   Stop on a stall. Remove the boot flag via Hekate before another boot.
-4. Record any sound and its source separately. Check the service log for
-   mode, power, and session length. The raw charging bit was set even on
-   battery in testing. Only count input with sustained battery gain.
-   A USB streaming descriptor alone cannot prove speaker support. Audio
-   fields marked 7FFFFFFF were not queried.
-5. Reconnect, sleep and extended gameplay are pending stability checks.
-   When stable, test a replug after wake, then a continuous 30-minute game.
+1. Start from HOME with a wireless controller and no game open. Confirm
+   handheld controls, then open Studio Lab 0.2.0 and connect the display.
+   While the picture is stable, A inspects formats. Wait for release.
+   Y tests the system audio output. Note where you hear the pulses.
+2. Tap POWER once. The console may wake immediately in handheld mode.
+   Otherwise wake it manually after a few seconds. Keep the cable connected.
+   Only after an owned TV session and sleep can the service retry once
+   on a freshly matched display with a verified power input. Allow about
+   25 seconds. If the checks fail it stays handheld until disconnected.
+3. Record power direction and picture. If ready, repeat A and Y. Exit
+   with +. If stable, check HOME and resume from a saved game and compare
+   battery readings over at least five minutes. Unplug, then check handheld.
+   Stop on a stall. Longer continuous gameplay remains unverified.
+4. Check the service log for mode, power and session length. The raw
+   charging bit can be set on battery. Audio fields marked 7FFFFFFF were
+   not queried. See [Studio Lab](../probes/studio-formats/README.md).
 
 The service requires an unambiguous 05ac:1114 USB match and DP assignment C.
 It never takes ownership of a USB interface.

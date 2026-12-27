@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <stddef.h>
+#include <stdio.h>
+#include "../studio-lab/sound.h"
+
+typedef struct {
+    uint32_t vid,pid,cls,sub,protocol,cfg,num,alt,device;
+} Candidate;
+static inline bool acceptStream(Candidate c,uint32_t device) {
+    return c.device==device && c.vid==0x05ac && c.pid==0x1114 &&
+        c.cls==1 && c.sub==2 && c.protocol==32 && c.cfg==1 && !c.alt &&
+        (c.num==3 || c.num==4);
+}
+
+typedef struct {
+    unsigned alt,channels,slot,bits,out,packet,interval;
+    bool pcm;
+} Format;
+typedef struct { Format v[32]; unsigned n; } FormatSet;
+
+static inline bool parseFormats(const uint8_t *b,size_t size,unsigned num,FormatSet *fs) {
+    *fs=(FormatSet){0};
+    if (size<9 || b[0]!=9 || b[1]!=2 || b[5]!=1 ||
+        (size_t)(b[2]+256*b[3])!=size) return false;
+    Format *cur=NULL;
+    for (size_t i=9;i<size;) {
+        const uint8_t *p=b+i;
+        unsigned n=p[0];
+        if (n<2 || n>size-i) return false;
+        if (p[1]==4) {
+            if (n<9) return false;
+            cur=NULL;
+            if (p[2]==num && p[3] && p[5]==1 && p[6]==2 && p[7]==32) {
+                if (fs->n>=32) return false;
+                cur=&fs->v[fs->n++];
+                cur->alt=p[3];
+            }
+        } else if (cur && p[1]==36 && n>=3) {
+            if (p[2]==1 && n>=16) {
+                cur->channels=p[10];
+                cur->pcm=p[5]==1 && (p[6]&1);
+            } else if (p[2]==2 && n>=6 && p[3]==1) {
+                cur->slot=p[4];cur->bits=p[5];
+            }
+        } else if (cur && p[1]==5 && n>=7 && outData(p[2],p[3],p[4]+256*p[5])) {
+            cur->out=p[2];cur->packet=p[4]+256*p[5];cur->interval=p[6];
+        }
+        i+=n;
+    }
+    return true;
+}

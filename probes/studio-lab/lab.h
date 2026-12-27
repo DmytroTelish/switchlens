@@ -2,17 +2,10 @@
 #pragma once
 #include "../../studio/shared.h"
 
-typedef struct {
-    uint32_t count,mv,ma,role,type,input;
-    bool enough;
-} Supply;
-static inline bool readOffers(const Port *p) {
-    // The cached input offer list remains readable while DP is busy.
-    // linkCanAct still refuses all commands until Busy clears.
-    return !p->rc && p->power.power==1 && p->power.charger==1 && (p->status&0x1483)==0x0480;
-}
-bool qualifyInput(Port *p,const Supply *ps,const uint32_t offers[7]);
+#include "../../studio/contract.h"
 
+// Manual DP trials require the older service which never retries automatically.
+enum { LegacyMagic=0x53570102u };
 typedef struct { Input in; Status owner; } Sample;
 typedef enum { LabObserve, LabLink, LabSwitch, LabView, LabReturn, LabExit, LabDone } LabState;
 typedef struct {

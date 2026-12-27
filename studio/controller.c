@@ -42,7 +42,7 @@ int main(void) {
             }
             fetch(&s);
             bool live=s.magic==STUDIO_MAGIC && s.tick<=now && now-s.tick<15000;
-            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SWITCH                                      VIDEO TEST    0.2.1\x1b[0m\n\n");
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SWITCH                                      POWERED TV    0.2.2\x1b[0m\n\n");
             printf("  Automatic switching     %s\n",en?"ON":"OFF");
             printf("  Audio                   System only, no audio client\n\n");
             if (live) {

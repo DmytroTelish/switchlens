@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include "shared.h"
 #include "power.h"
+#include "contract.h"
 
 u32 __nx_applet_type=AppletType_None;
 u32 __nx_fs_num_sessions=1;
@@ -37,7 +38,7 @@ static Service omm,pm;
 static I2cSession chip;
 static PscPmModule psc;
 static Thread listener;
-static atomic_bool quiet;
+static atomic_bool quiet,sleep_requested;
 static atomic_uint generation;
 static unsigned current_generation;
 static Engine engine;
@@ -74,6 +75,8 @@ static void powerEvents(void *arg) {
             pscPmModuleClose(&psc);
             return;
         }
+        if (state==PscPmState_ReadySleep || state==PscPmState_ReadySleepCritical)
+            atomic_store(&sleep_requested,true);
         if (state==PscPmState_Awake) atomic_store(&quiet,false);
     }
 }
@@ -109,14 +112,14 @@ static Result mode(Port *p,uint8_t *policy) {
 }
 
 static Result readReg(uint8_t reg,uint8_t *data,uint8_t n) {
-    if (suspended() || !((n==2 && (reg==3 || reg==0x18)) || (n==5 && reg==0x50))) return Skipped;
+    if (suspended() || !((n==2 && (reg==3 || reg==0x18)) || (n==5 && reg==0x50) || (n==29 && reg==8))) return Skipped;
     const uint8_t list[]={0x40,1,reg,0xc1,n};
     return i2csessionExecuteCommandList(&chip,data,n,list,sizeof(list));
 }
 
 static Result portState(Port *p) {
     if (suspended()) return Skipped;
-    p->allow_input_power=true;
+    p->allow_input_power=false;
     Result rc=serviceDispatch(&pm,1,
         .buffer_attrs={SfBufferAttr_Out|SfBufferAttr_HipcMapAlias},
         .buffers={{&p->power,sizeof(p->power)}});
@@ -127,6 +130,23 @@ static Result portState(Port *p) {
         p->dp=b[0]|b[1]<<8;
         rc=readReg(3,b,2);
         if (!rc) p->status=b[0]|b[1]<<8;
+    }
+    // This is observation only. Never request a power role or contract.
+    // Restrict the extra reads to an input-powered, attached data host.
+    if (!rc && !suspended() && !battery_init && p->data==1 && readOffers(p)) {
+        PsmBatteryChargeInfoFields fields={0};
+        bool enough=false;
+        u8 bytes[29]={0};
+        if (!psmGetBatteryChargeInfoFields(&fields) && !suspended() &&
+            !psmIsEnoughPowerSupplied(&enough) && !suspended() &&
+            !readReg(8,bytes,sizeof(bytes)) && valid_caps(bytes)) {
+            Supply ps={.count=bytes[0]/4,.role=fields.usb_power_role,.type=fields.usb_charger_type,
+                .input=fields.input_current_limit,.mv=fields.charger_input_voltage_limit,
+                .ma=fields.charger_input_current_limit,.enough=enough};
+            uint32_t offers[7]={0};
+            for (unsigned i=0;i<ps.count;i++) offers[i]=le32(bytes+1+4*i);
+            qualifyInput(p,&ps,offers);
+        }
     }
     return rc;
 }
@@ -245,7 +265,9 @@ static const char *message(void) {
     if (!in.enabled && !engine.owned) return "Automatic switching disabled";
     if (in.policy_rc) return "TV policy unavailable";
     if (in.port.rc) return "USB-C status unavailable";
+    if (engine.stage==Playing && in.port.allow_input_power) return "TV with verified power input";
     if (engine.stage==WatchingPort) {
+        if (engine.wake_until) return "Confirming powered display after wake";
         if (engine.link.phase==NeedUnplug) return "Unplug USB-C for one second";
         if (!in.enabled) return "Disabled";
         if (!(in.port.status&0x80)) return "Ready for the Studio Display";
@@ -333,6 +355,7 @@ int main(void) {
             current_generation=atomic_load(&generation);
             delay(2500);
             in.sleeping=false;
+            in.woke=atomic_exchange(&sleep_requested,false);
             next_config=next_health=next_publish=next_event=0;
             continue;
         }
@@ -346,6 +369,7 @@ int main(void) {
         if (ms>=next_health) { health(); next_health=ms+5000; }
         if (suspended()) continue;
         step(&engine,&in,nowMs());
+        in.woke=false;
         if (suspended()) continue;
         unsigned change=(unsigned)engine.stage | (in.port.power.power<<4) |
           (in.port.mode<<8) | ((unsigned)in.audio<<10) | ((unsigned)displayMatch(&in)<<16) |

@@ -100,6 +100,11 @@ static void restore(Engine *e,const Input *in,uint64_t ms) {
 void step(Engine *e,const Input *in,uint64_t ms) {
     const Port *p=&in->port;
     if (in->sleeping) {
+        if (!e->sleeping) {
+            e->was_playing=e->stage==Playing && e->owned && in->enabled && !e->lost;
+            e->wake_side=e->link.side;
+            e->wake_until=0;
+        }
         e->sleeping=true;
         return; // No hardware or file operations during a power transition.
     }
@@ -111,10 +116,33 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     if (e->sleeping) {
         e->sleeping=false;
         e->link.interrupted=true;
-        release(e,in,ms,"Replug after wake");
+        if (e->was_playing && in->woke && in->enabled) e->wake_until=ms+20000;
+        e->was_playing=false;
+        release(e,in,ms,e->wake_until?"Checking display power after wake":"Replug after wake");
     }
     const bool detached=!p->rc && !(p->status&0x80) && !p->dp && !p->data && !p->power.power;
     bool eligible=in->enabled && !in->policy_rc && !in->policy && displayMatch(in);
+    if (e->wake_until) {
+        // The old TV request must be settled before any re-entry. Do not
+        // reuse pre-sleep discovery, USB device ID or capabilities.
+        bool matching=eligible && !p->mode && !p->cradle && !p->rc &&
+            p->allow_input_power && p->power.power==1 && p->power.current &&
+            (p->status&0x800)==e->wake_side && !(p->status&8) && !linkGuard(p);
+        if (ms>=e->wake_until || !in->enabled || detached ||
+            (!in->policy_rc && (p->cradle || (in->policy && !e->owned))) ||
+            (!p->rc && ((p->status&3) || (p->status&0x80 && (p->status&0x800)!=e->wake_side))) ||
+            (!in->usb.rc && in->usb.devices && !displayMatch(in)) ||
+            (e->stage==WatchingPort && (!matching || in->usb.id!=e->usb_id))) {
+            e->wake_until=0;
+            if (e->stage==WatchingPort || e->stage==WaitReplug)
+                stage(e,WaitReplug,ms,"Powered retry unavailable. Replug.");
+        } else if (e->stage==WaitReplug && !e->owned && matching) {
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true};
+            e->usb_seen=true;
+            e->usb_id=in->usb.id;
+            stage(e,WatchingPort,ms,"Confirming powered display");
+        }
+    }
     switch (e->stage) {
     case WatchingPort: {
         if (!in->enabled) {
@@ -134,6 +162,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->usb_id=in->usb.id;
         e->usb_seen=true;
         e->link.require_c=true;
+        if (e->link.phase==Armed) e->wake_until=0; // Consume before the first action.
         linkStep(&e->link,p,ms,e->link.phase==Armed,false);
         if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);
         else if (e->link.attempted) {

@@ -6,7 +6,7 @@
 #define STATUS_PATH STUDIO_DIR "/status.bin"
 #define CSV_PATH STUDIO_DIR "/events.csv"
 #define PREVIOUS_PATH STUDIO_DIR "/earlier.csv"
-#define STUDIO_MAGIC 0x53570102u
+#define STUDIO_MAGIC 0x53570103u
 
 typedef struct {
     uint32_t magic, stage;

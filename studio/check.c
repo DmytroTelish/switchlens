@@ -158,6 +158,48 @@ static void audio(void) {
     fresh(); in.usb.audio=false; game();assert(c.route_changes==0);
     fresh(); in.preference=1; game();assert(in.audio==1);detach();assert(in.audio==3);
 }
+static void wakeSource(void) {
+    fresh();game();in.sleeping=true;advance(2000);in.sleeping=false;in.woke=true;
+    in.port.status=0x4680;in.port.allow_input_power=true;
+    in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+    in.port.dp=0x4000;in.usb.id=144;
+}
+static void poweredWake(void) {
+    wakeSource();in.woke=false;advance(10000);assert(c.tv_requests==1);
+    wakeSource();advance(3500);assert(c.tv_requests==2);
+    in.port.mode=1;advance(1500);assert(c.active && in.policy==2);
+    detach();assert(!in.policy && c.restores==2);
+    wakeSource();reject=1;advance(45000);
+    assert(c.tv_requests==1 && c.dp_commands==4 && !in.policy);
+    for (int k=0;k<12;k++) {
+        wakeSource();
+        switch(k) {
+            case 0: in.port.allow_input_power=false;break;
+            case 1: in.port.power.power=2;break;
+            case 2: in.port.status^=0x800;break;
+            case 3: in.usb.product++;break;
+            case 4: in.usb.devices=2;break;
+            case 5: in.policy=1;break;
+            case 6: in.enabled=false;break;
+            case 7: in.port.cradle=1;break;
+            case 8: in.port.status|=1;break;
+            case 9: in.port.power.rdo=0;break;
+            case 10: in.port.dp=0x808a;break;
+            case 11: in.port.data=2;break;
+        }
+        advance(25000);
+        assert(c.tv_requests==1 && c.dp_commands==3);
+    }
+    wakeSource();advance(1600);in.usb.id++;advance(30000);assert(c.tv_requests==1);
+    wakeSource();advance(1600);in.enabled=false;advance(400);in.enabled=true;
+    advance(10000);assert(c.tv_requests==1);
+    wakeSource();in.usb.devices=0;advance(25000);in.usb.devices=1;advance(5000);
+    assert(c.tv_requests==1);
+    wakeSource();in.port.power.current=0;advance(25000);assert(c.tv_requests==1);
+    reset();plug();in.sleeping=true;advance(500);in.sleeping=false;
+    in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+    in.port.status=0x4680;in.port.allow_input_power=true;advance(8000);assert(!c.tv_requests);
+}
 static void power(void) {
     fresh(); in.power_valid=true;in.battery=50000; game(); in.battery+=1000;
     advance(310000); Trend source=e.trend;
@@ -203,6 +245,6 @@ int main(void) {
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     powerEvents();
-    identity(); recovery(); audio(); glitches(); power();
-    puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, audio and power tests.");
+    identity(); recovery(); audio(); glitches(); power(); poweredWake();
+    puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, one powered retry, audio and power tests.");
 }

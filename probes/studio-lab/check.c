@@ -44,7 +44,7 @@ static void reset(void) {
         .power={1,1,5000,500,0x36019032,0x1000c832}};
     s.in.usb=(UsbMatch){.vendor=AppleVendor,.product=StudioProduct,.devices=1,.id=88};
     s.in.enabled=true;
-    s.owner=(Status){.magic=STUDIO_MAGIC,.stage=WaitReplug,.role=1,.data=1,.match=1,.status=0x4e80};
+    s.owner=(Status){.magic=LegacyMagic,.stage=WaitReplug,.role=1,.data=1,.match=1,.status=0x4e80};
     strcpy(s.owner.message,"Replug after wake");
 }
 static void tick(bool a,bool stop) {
@@ -56,7 +56,7 @@ static void run(int ms) { for (int i=0;i<ms;i+=50) tick(false,false); }
 static void begin(void) { run(3200); tick(true,false); run(1300); }
 static void play(void) { begin(); assert(tv==1);run(4300);s.in.port.mode=1;tick(false,false); }
 static void refusals(void) {
-    for (int i=0;i<22;i++) {
+    for (int i=0;i<23;i++) {
         reset();
         switch(i) {
             case 0:s.in.port.power.power=2;break;
@@ -81,6 +81,7 @@ static void refusals(void) {
             case 19:s.in.enabled=false;break;
             case 20:s.in.port.dp=0x808a;break;
             case 21:s.in.port.power.current=0;break;
+            case 22:s.owner.magic=0x53570103u;break;
         }
         begin();assert(!enter && !tv);
     }
@@ -219,5 +220,5 @@ static void audio(void) {
 }
 int main(void) {
     busyContract(); matchedInput(); refusals(); bounded(); audio(); heartbeat(); interruptTests(); monitorTests();
-    puts("Lab passed wake gate, 22 denials, hotplug, timer, ownership, recovery, endpoints and stereo pulses.");
+    puts("Lab passed wake gate, 23 denials, hotplug, timer, ownership, recovery, endpoints and stereo pulses.");
 }

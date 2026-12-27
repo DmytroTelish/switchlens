@@ -159,16 +159,19 @@ static void health(Frame *f,bool details) {
     }
 }
 static bool active(void) { return atomic_load(&focus) && !atomic_load(&stop) && !atomic_load(&quit); }
-static bool fresh(Frame *f) {
+static bool allowed(LinkAction a) {
+    return commandAllowed(a,atomic_load(&focus),atomic_load(&stop),atomic_load(&quit));
+}
+static bool fresh(Frame *f,LinkAction action) {
     sample(f,false);
-    return active() && mayWrite(&trial,&f->s,labNow());
+    return allowed(action) && mayWrite(&trial,&f->s,labNow());
 }
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
     static const u8 enter[]={5,0x31,0x31},pins[]={0x60,4,6,4,0,0},
                     configure[]={5,0x36,0x36},leave[]={5,0x3b,0x3b};
     Frame f;
     op=a; ++actions;
-    if (!fresh(&f) || !linkCanAct(&trial.link,&f.s.in.port,a,pin)) {
+    if (!fresh(&f,a) || !linkCanAct(&trial.link,&f.s.in.port,a,pin)) {
         trial.link.interrupted=true;return op_rc=Skipped;
     }
     const u8 *bytes=NULL;
@@ -183,25 +186,66 @@ uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
         case ExitDP: bytes=leave;break;
         default: return op_rc=Skipped;
     }
-    if (!active() || !actionFresh(trial.last,labNow())) return op_rc=Skipped;
+    if (!allowed(a) || !actionFresh(trial.last,labNow())) return op_rc=Skipped;
     return op_rc=i2csessionSendAuto(&chip,bytes,size,I2cTransactionOption_All);
 }
+typedef struct {
+    atomic_bool done;
+    u8 value;
+    Result rc;
+    uint64_t deadline;
+} Request;
+
+static void dispatchPolicy(void *context) {
+    Request *r=context;
+    if (!r->value || (active() && labNow()<=r->deadline))
+        r->rc=serviceDispatchIn(&omm,10,r->value);
+    atomic_store(&r->done,true);
+}
+
 uint32_t setLabPolicy(unsigned value) {
     u8 v=value;
     if (value==2) {
         Frame f;
-        if (!fresh(&f) || trial.link.pin!=4 || !trial.link.ready_seen ||
+        if (!fresh(&f,NoAction) || trial.link.pin!=4 || !trial.link.ready_seen ||
             (f.s.in.port.dp&0x8080)!=0x8080 || (f.s.in.port.status&0x2070)) return Skipped;
     } else {
         Port p={0};
         u8 before=255;
-        if (value || !trial.owned || mode(&p,&before)) return Skipped;
+        if (value || !trial.owned) return Skipped;
+        if (mode(&p,&before)) {
+            if (before!=255 && before!=2) { trial.owned=false;trial.link.interrupted=true; }
+            return Skipped;
+        }
         if (before!=2 || p.cradle) {
             trial.owned=false;trial.link.interrupted=true;
             return Skipped;
         }
     }
-    return serviceDispatchIn(&omm,10,v);
+    Request request={.value=v,.rc=Skipped,.deadline=trial.last+500};
+    Thread worker;
+    Result rc=threadCreate(&worker,dispatchPolicy,&request,NULL,0x4000,0x2c,-2);
+    if (!rc) {
+        rc=threadStart(&worker);
+        if (!rc) {
+            // No concurrent use of omm. Monitor only the port and USB identity.
+            do {
+                Frame f={0};
+                f.s.in.port.rc=readPort(&f.s.in.port);
+                if (!f.s.in.port.rc && f.s.in.port.data==1) inspectUSB(&f,false);
+                monitorSample(&trial,&f.s.in,labNow(),atomic_load(&focus));
+                if (atomic_load(&request.done)) break;
+                svcSleepThread(40000000);
+            } while (true);
+            threadWaitForExit(&worker);
+        }
+        threadClose(&worker);
+    }
+    if (rc && !value) {
+        trial.link.interrupted=true;
+        dispatchPolicy(&request);
+    }
+    return request.rc;
 }
 
 static void describe(const Frame *f) {

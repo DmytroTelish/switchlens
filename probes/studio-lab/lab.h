@@ -9,11 +9,16 @@ typedef struct {
     LabState state;
     uint32_t id, tv_rc, auto_rc, restores;
     PowerState power;
-    uint64_t last, started, view, retry, since;
+    uint64_t last, started, view, retry, since, heartbeat;
+    bool live;
     bool owned;
     const char *reason;
 } Lab;
 
+static inline bool commandAllowed(LinkAction a,bool focus,bool stop,bool quit) {
+    return focus && (a==ExitDP || (!stop && !quit));
+}
 bool mayWrite(const Lab *l,const Sample *s,uint64_t now);
 uint32_t setLabPolicy(unsigned value);
+void monitorSample(Lab *l,const Input *in,uint64_t now,bool focused);
 void stepLab(Lab *l,const Sample *s,uint64_t now,bool press,bool cancel);

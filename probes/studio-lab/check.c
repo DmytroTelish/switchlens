@@ -7,9 +7,11 @@ static Lab lab;
 static Sample s;
 static uint64_t now;
 static unsigned enter, tv, back, exits, error;
+static bool stopped,quitting;
 static uint64_t onAt,offAt;
 
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
+    assert(commandAllowed(a,true,stopped,quitting));
     assert(mayWrite(&lab,&s,now));
     assert(linkCanAct(&lab.link,&s.in.port,a,pin));
     if (a==Enter) enter++;
@@ -21,6 +23,7 @@ uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
 uint32_t setLabPolicy(unsigned value) {
     if (value==2) {
         assert(mayWrite(&lab,&s,now) && lab.link.pin==4 && lab.link.ready_seen);
+        if (error==6) return Skipped;
         tv++; onAt=now;
         if (error==4) return 48;
     } else {
@@ -33,6 +36,7 @@ uint32_t setLabPolicy(unsigned value) {
     return 0;
 }
 static void reset(void) {
+    stopped=quitting=false;
     now=10000;
     lab=(Lab){0}; s=(Sample){0};
     enter=tv=back=exits=error=0;
@@ -87,6 +91,42 @@ static void refusals(void) {
     reset();run(3100);s.owner.tick=now-8100;stepLab(&lab,&s,now,true,false);assert(!enter);
     reset();run(3100);tick(true,true);assert(!enter);
 }
+static void heartbeat(void) {
+    assert(!commandAllowed(Enter,true,true,false));
+    assert(!commandAllowed(ExitDP,false,false,false));
+    assert(!commandAllowed(Configure,true,false,true));
+    reset();s.owner.tick=now;
+    for(int i=0;i<65;i++,now+=50) stepLab(&lab,&s,now,i==60,false);
+    assert(!enter && lab.link.phase!=Armed);
+    reset();run(3200);s.owner.tick=now-500;stepLab(&lab,&s,now,true,false);assert(!enter);
+    reset();s.in.port.power.current=5000;begin();assert(!enter);
+    reset();s.in.port.power.rdo=0x1000c8ff;begin();assert(!enter);
+}
+static void interruptTests(void) {
+    reset();play(); now+=1000;run(2000);assert(back==1 && !exits);
+    reset();begin();now+=1000;s.in.port.mode=1;run(2000);assert(back==1 && !exits);
+    reset();error=6;begin();run(2000);assert(!tv && exits==1);
+    reset();play();s.in.policy_rc=1;s.in.policy=1;tick(false,false);
+    s.in.policy_rc=0;s.in.policy=2;tick(false,true);run(1500);
+    assert(!back && !exits);
+    reset();error=3;play();tick(false,true);s.in.policy=0;s.in.port.mode=0;
+    run(1000);assert(back==1 && !exits);
+    for (int i=0;i<2;i++) {
+        reset();run(3100);tick(true,false);stopped=!i;quitting=i;tick(false,true);run(1000);
+        assert(enter==1 && !tv && exits==1);
+        reset();play();stopped=!i;quitting=i;tick(false,true);run(2000);assert(back==1 && exits==1);
+    }
+}
+static void monitorTests(void) {
+    reset();begin();
+    for (int i=0;i<110;i++,now+=40) monitorSample(&lab,&s.in,now,true);
+    s.in.port.mode=1;tick(false,false);
+    assert(lab.state==LabView && !lab.link.interrupted);
+    now+=700;monitorSample(&lab,&s.in,now,true);
+    assert(lab.link.interrupted);
+    reset();begin();s.in.usb.id++;monitorSample(&lab,&s.in,now,true);
+    assert(lab.link.interrupted);
+}
 static void bounded(void) {
     reset();play();run(29500);assert(!back);run(1200);
     assert(back==1 && offAt-onAt>=30000 && offAt-onAt<38000 && exits==1);
@@ -123,6 +163,6 @@ static void audio(void) {
     assert(peaks[0]>1000 && peaks[1]>1000 && !buf[0] && !buf[ToneFrames*2-1]);
 }
 int main(void) {
-    refusals(); bounded(); audio();
+    refusals(); bounded(); audio(); heartbeat(); interruptTests(); monitorTests();
     puts("Lab passed wake gate, 22 denials, hotplug, timer, ownership, recovery, endpoints and stereo pulses.");
 }

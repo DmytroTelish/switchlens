@@ -11,15 +11,26 @@ static bool partner(const Sample *s,uint64_t now) {
         now-o->tick<=7500 && o->stage==WaitReplug && o->match && o->role==1 && o->data==1 &&
         !((o->status^p->status)&0x800) && !strcmp(o->message,"Replug after wake") &&
         !u->rc && u->devices==1 && u->vendor==AppleVendor && u->product==StudioProduct &&
-        w->power==1 && w->charger==1 && w->current &&
+        w->power==1 && w->charger==1 && w->current && w->current<=(w->pdo&1023)*10 &&
+        (w->rdo&1023)>0 && (w->rdo&1023)<=(w->pdo&1023) &&
         !(p->status&8) && p->allow_input_power;
 }
 
 bool mayWrite(const Lab *l,const Sample *s,uint64_t now) {
     const Port *p=&s->in.port;
-    return !l->link.interrupted && actionFresh(l->last,now) && !s->in.policy && !p->mode &&
+    return l->live && s->owner.tick>=l->heartbeat && !l->link.interrupted && actionFresh(l->last,now) && !s->in.policy && !p->mode &&
         partner(s,now) && s->in.usb.id==l->id && !memcmp(&p->power,&l->power,sizeof(l->power)) &&
         linkAttached(&l->link,p);
+}
+
+// Keep continuity evidence while the OMM call blocks during the display change.
+void monitorSample(Lab *l,const Input *in,uint64_t now,bool focused) {
+    if (!actionFresh(l->last,now) || !focused || in->usb.rc || in->usb.devices!=1 ||
+        in->usb.id!=l->id || in->usb.vendor!=AppleVendor || in->usb.product!=StudioProduct ||
+        !linkAttached(&l->link,&in->port) || memcmp(&l->power,&in->port.power,sizeof(l->power)) ||
+        (in->port.status&0x2078) || (in->port.dp&0x8080)!=0x8080)
+        l->link.interrupted=true;
+    l->last=now;
 }
 
 static void end(Lab *l,const char *why) {
@@ -36,20 +47,29 @@ void stepLab(Lab *l,const Sample *s,uint64_t now,bool press,bool cancel) {
     const bool same=partner(s,now) && l->id==s->in.usb.id &&
         !memcmp(&p->power,&l->power,sizeof(l->power)) && linkAttached(&l->link,p);
     if (l->state==LabObserve) {
+        if (s->owner.tick<l->heartbeat || !s->owner.tick) cancel=true;
         if (cancel || gap || !same || s->in.policy || linkGuard(p)) {
             l->link=(LinkTest){.phase=WaitHost,.require_c=true,.last_tick=now};
+            l->live=false;
+            l->heartbeat=s->owner.tick;
             l->power=p->power;
             l->id=s->in.usb.id;
             l->auto_rc=l->tv_rc=Skipped;
             if (cancel || gap || !partner(s,now) || s->in.policy || linkGuard(p)) return;
             press=false;
         }
+        if (s->owner.tick>l->heartbeat) {
+            l->live=true;
+            l->heartbeat=s->owner.tick;
+        }
+        if (!l->live && l->link.timing) { l->link.last_tick=now;return; }
         linkStep(&l->link,p,now,press,false);
         if (l->link.phase==Finished) end(l,l->link.result);
         else if (l->link.attempted) l->state=LabLink;
         return;
     }
-    if (!same || gap) l->link.interrupted=true;
+    if (!same || gap || s->owner.tick<l->heartbeat) l->link.interrupted=true;
+    if (s->owner.tick>l->heartbeat) l->heartbeat=s->owner.tick;
     if (l->state==LabLink || l->state==LabExit) {
         if (!mayWrite(l,s,now)) { end(l,"Port changed. Unplug."); return; }
         linkStep(&l->link,p,now,false,cancel);
@@ -59,18 +79,23 @@ void stepLab(Lab *l,const Sample *s,uint64_t now,bool press,bool cancel) {
             l->started=now;
             l->tv_rc=setLabPolicy(2);
             l->owned=l->tv_rc!=Skipped;
-            if (!l->owned) { end(l,"Preflight changed. Unplug."); return; }
+            if (!l->owned) { l->state=LabExit;return; }
             l->state=l->tv_rc ? LabReturn : LabSwitch;
             l->since=now;
         }
         return;
     }
+    if (s->in.policy_rc && s->in.policy!=255 && s->in.policy!=2) {
+        l->link.interrupted=true;
+        end(l,"Policy changed. Unplug.");
+        return;
+    }
     if (!s->in.policy_rc && (p->cradle || s->in.policy!=2)) {
-        if (p->cradle || s->in.policy || !l->restores) { end(l,"Video owner changed. Unplug."); return; }
+        if (p->cradle || s->in.policy || !l->restores || l->auto_rc) { end(l,"Video owner changed. Unplug."); return; }
         l->owned=false;
     }
     if (l->state==LabSwitch || l->state==LabView) {
-        bool ready=same && (p->dp&0x8080)==0x8080 && !(p->status&0x2070);
+        bool ready=!l->link.interrupted && same && (p->dp&0x8080)==0x8080 && !(p->status&0x2070);
         if (l->state==LabSwitch && p->mode==1 && now-l->started<10000) {
             l->state=LabView;
             l->view=now;

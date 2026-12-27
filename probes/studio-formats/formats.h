@@ -37,15 +37,34 @@ typedef struct {
 } Format;
 typedef struct { Format v[32]; unsigned n; } FormatSet;
 
+// Configuration 1 on this display embeds HID report data after the
+// complete audio function. Only recognize the measured function boundary.
+// Other layouts still have to parse through the entire response.
+static inline size_t audioLimit(const uint8_t *b,size_t size) {
+    if (size!=1872 || descriptorLength(b,size)!=size || b[4]!=10) return size;
+    static const struct { unsigned pos,num,alt,sub; } interfaces[]={
+        {754,2,0,1},{881,3,0,2},{890,3,1,2},{936,4,0,2},{945,4,1,2}
+    };
+    for (unsigned j=0;j<sizeof(interfaces)/sizeof(*interfaces);j++) {
+        const uint8_t *p=b+interfaces[j].pos;
+        if (p[0]!=9 || p[1]!=4 || p[2]!=interfaces[j].num || p[3]!=interfaces[j].alt ||
+            p[5]!=1 || p[6]!=interfaces[j].sub || p[7]!=32) return size;
+    }
+    const uint8_t *next=b+991;
+    if (next[0]!=9 || next[1]!=4 || next[2]!=5 || next[3] || next[5]!=3 || next[6]) return size;
+    return 991;
+}
+
 static inline bool parseFormats(const uint8_t *b,size_t size,unsigned num,FormatSet *fs) {
     *fs=(FormatSet){0};
     if (size<9 || b[0]!=9 || b[1]!=2 || b[5]!=1 ||
         (size_t)(b[2]+256*b[3])!=size) return false;
     Format *cur=NULL;
-    for (size_t i=9;i<size;) {
+    const size_t limit=audioLimit(b,size);
+    for (size_t i=9;i<limit;) {
         const uint8_t *p=b+i;
         unsigned n=p[0];
-        if (n<2 || n>size-i) return false;
+        if (n<2 || n>limit-i) return false;
         if (p[1]==4) {
             if (n<9) return false;
             cur=NULL;

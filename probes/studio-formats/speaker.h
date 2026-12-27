@@ -62,7 +62,8 @@ static inline bool speakerLayout(const uint8_t *b,size_t size) {
     bool ac=false,as=false;
     unsigned terminal=0,clock=0,link=0,data=0,idle=0;
     // parseFormats validated every length and each interface descriptor.
-    for (size_t i=9;i<size;i+=b[i]) {
+    const size_t limit=audioLimit(b,size);
+    for (size_t i=9;i<limit;i+=b[i]) {
         const uint8_t *p=b+i;
         if (p[1]==4) {
             ac=p[2]==2 && !p[3] && p[5]==1 && p[6]==1 && p[7]==32;

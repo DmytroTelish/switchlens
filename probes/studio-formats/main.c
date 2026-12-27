@@ -331,8 +331,9 @@ static bool readLayout(void) {
     if (rc) { recordLab("layout read rc=%08X",rc);return false; }
     bool ok=speakerLayout(cache,size);
     if (!ok) explainLayout(size);
-    size_t pos=9;
-    while(pos<size && cache[pos]>=2 && cache[pos]<=size-pos &&
+    size_t pos=9,limit=audioLimit(cache,size);
+    recordLab("audio boundary=%u total=%u",(unsigned)limit,size);
+    while(pos<limit && cache[pos]>=2 && cache[pos]<=limit-pos &&
           (cache[pos+1]!=4 || cache[pos]>=9)) pos+=cache[pos];
     recordLab("layout exact=%d len=%u type=%u total=%u cfg=%u end=%u next_len=%u next_type=%u",ok,
         cache[0],cache[1],cache[2]+256u*cache[3],cache[5],(unsigned)pos,
@@ -472,7 +473,7 @@ int main(void) {
         recordLab("control pages uncached=%d rc=%08X",uncached,r);
     }
     host_rc=usbHsInitialize();
-    recordLab("start speaker=0.3.1 host=%08X",host_rc);
+    recordLab("start speaker=0.3.2 host=%08X",host_rc);
     AudioCheck audio={.active="Unknown",.output="Unknown",.test="Press Y"};
     uint64_t next=0;
     while (running) {
@@ -488,7 +489,7 @@ int main(void) {
             bool ready=live();
             recordLab("status ready=%d stage=%u mode=%u match=%u role=%u battery=%u",ready,
                       last.stage,last.mode,last.match,last.role,last.battery);
-            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.1\x1b[0m\n\n");
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO LAB        USB speaker test                   0.3.2\x1b[0m\n\n");
             printf("  Display    %-20s          Service   %s\n",ready?"Ready":"Waiting",stageName(last.stage));
             printf("  Power      %-20s          Battery   %u.%03u%%\n",
                 !ready?"See service status":last.role==1?"Into Switch":"From Switch",

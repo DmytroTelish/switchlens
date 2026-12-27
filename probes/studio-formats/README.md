@@ -1,9 +1,12 @@
-# Studio Lab 0.3.1
+# Studio Lab 0.3.2
 
 The app reads the nine-byte configuration header before requesting the
 complete descriptor. The cached length was 1,116 bytes while the display
 advertised 1,872 in the first test. A changed header, truncated transfer
-or malformed descriptor prevents playback.
+or malformed audio descriptor prevents playback. On the measured 1,872-byte
+configuration, audio ends at byte 991. Only the observed USB audio interface
+sequence followed by HID interface 5 permits this boundary. An invalid
+length at byte 1,006 falls outside that audio function.
 
 Use with Studio Switch 0.2.2. Install only `switch/StudioLab/StudioLab.nro`.
 There are no boot changes. Save your game and test with no game running.

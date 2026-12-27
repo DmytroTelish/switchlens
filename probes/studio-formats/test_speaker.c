@@ -39,7 +39,50 @@ static int decode(const uint8_t *p) {
     int v=p[0]+256*p[1]+65536*p[2];
     return v>=0x800000?v-0x1000000:v;
 }
+// Live descriptor length and interface offsets measured on the Switch.
+// Synthetic video padding, standard UAC2 descriptors and a non-TLV HID tail.
+static void hidTail(void) {
+    uint8_t b[1872]={9,2,0x50,7,10,1,0,128,0};
+    for (unsigned i=9;i<754;i+=5) b[i]=5;
+    const uint8_t audio[]={
+        9,4,2,0,1,1,1,32,0, 9,36,1,0,2,8,111,0,1,
+        17,36,2,1,1,1,0,41,2,3,0,0,0,0,0,0,0,
+        14,36,6,21,1,15,0,0,0,0,0,0,0,0,
+        12,36,3,16,1,3,0,21,41,0,0,0,
+        17,36,2,11,1,2,0,42,1,0,0,0,0,0,0,0,0,
+        14,36,6,26,11,15,0,0,0,0,0,0,0,0,
+        12,36,3,6,1,1,0,26,42,0,0,0,
+        8,36,10,41,7,7,1,0, 8,36,10,42,5,7,6,0,
+        7,5,0x83,3,6,0,7,
+        9,4,3,0,0,1,2,32,0, 9,4,3,1,1,1,2,32,0,
+        16,36,1,6,1,1,1,0,0,0,1,0,0,0,0,0,
+        6,36,2,1,3,24, 7,5,0x85,13,32,1,4, 8,37,1,0,0,1,144,1,
+        9,4,4,0,0,1,2,32,0, 9,4,4,1,1,1,2,32,0,
+        16,36,1,1,1,1,1,0,0,0,2,3,0,0,0,0,
+        6,36,2,1,3,24, 7,5,2,13,64,2,4, 8,37,1,0,0,1,144,1,
+    };
+    assert(sizeof(audio)==991-754);
+    memcpy(b+754,audio,sizeof(audio));
+    memcpy(b+991,(uint8_t[]){9,4,5,0,1,3,0,0,0,6,33,17,1,0,1,1,133},17);
+    assert(speakerLayout(b,sizeof(b)));
+    FormatSet fs;
+    assert(parseFormats(b,sizeof(b),4,&fs) && fs.n==1 && knownFormat(fs.v[0]));
+    for (size_t n=0;n<sizeof(b);n++) assert(!speakerLayout(b,n));
+    unsigned bad[]={4,5,754,756,779,881,890,936,945,954,964,970,974,975,976,978,979,982,983,991,992,993,994,996};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+        b[bad[i]]^=1;
+        assert(!speakerLayout(b,sizeof(b)));
+        b[bad[i]]^=1;
+    }
+    for (unsigned i=754;i<1000;i++) {
+        uint8_t old=b[i];
+        for (unsigned j=0;j<256;j++) { b[i]=j; (void)speakerLayout(b,sizeof(b)); }
+        b[i]=old;
+    }
+    b[983]=9;assert(!speakerLayout(b,sizeof(b)));
+}
 int main(void) {
+    hidTail();
     recovery();
     uint8_t cfg[]={
         9,2,90,0,2,1,0,0x80,0,

@@ -24,7 +24,7 @@ if len(sys.argv)>1:
     off=int.from_bytes(data[24:28],"little")
     assert data[off:off+4]==b"ASET"
     pos=off+int.from_bytes(data[off+24:off+32],"little")
-    assert data[pos:pos+11]==b"Studio Lab\0" and b"0.3.1" in data[pos:pos+16384]
+    assert data[pos:pos+11]==b"Studio Lab\0" and b"0.3.2" in data[pos:pos+16384]
     assert b"ommpolicy" not in data
     print("Standalone speaker test NRO and metadata passed")
 print("Standalone speaker adapter checks passed")

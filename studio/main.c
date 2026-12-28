@@ -105,7 +105,7 @@ static Result initialize(void) {
     battery_init=psmInitialize();
     if (!suspended()) time_rc=timeInitialize();
     if (!suspended()) wake_rc=spsmInitialize();
-    recordWakeEvent("boot_023",0,time_rc,wake_rc,0,0);
+    recordWakeEvent("boot_024",0,time_rc,wake_rc,0,0);
     in.preference=LeaveSystem;
     return 0;
 }

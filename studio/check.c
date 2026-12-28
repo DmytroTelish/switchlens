@@ -4,13 +4,14 @@
 #include "shared.h"
 #include <assert.h>
 
-typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes; bool active; } Counts;
+typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes,link_calls; bool active; } Counts;
 static Counts c;
 static Engine e;
 static Input in;
 static uint64_t tick;
 static unsigned reject, bad_pin;
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
+    ++c.link_calls;
     assert(linkCanAct(&e.link,&in.port,a,pin));
     assert(displayMatch(&in));
     if (a==Enter || a==SetPins || a==Configure || a==ExitDP) c.dp_commands++;
@@ -296,6 +297,73 @@ static void directWake(void) {
     resumeSession();advance(2200);detach();
     assert(!in.policy && c.restores==1 && c.tv_requests==1 && !c.exits);
 }
+// Second sleep in the 0.2.3 trace. After the first powered reconnect
+// the USB handle changed again, but TV, power and the DP signal survived.
+static unsigned readyWake(void) {
+    resumeSession(); in.usb.id=11;
+    advance(50); in.woke=false; advance(6000);
+    assert(c.active && c.tv_requests==1 && !c.restores && c.dp_commands==6);
+    unsigned calls=c.link_calls;
+    in.sleeping=true; advance(25100);
+    assert(!c.restores && c.link_calls==calls && !c.route_changes);
+    in.sleeping=false; in.woke=true; in.usb.id=20;
+    assert(in.port.dp==0x808a && in.port.status==0x4e80);
+    return calls;
+}
+static void retainedSignal(void) {
+    unsigned calls=readyWake();
+    advance(50); in.woke=false;
+    assert(in.policy==2 && !c.restores && e.owned && !c.active);
+    assert(e.usb_id==20 && !e.wake_until && !resumeValid(&e,&in,tick));
+    advance(150); assert(!c.active);
+    advance(350);
+    assert(c.active && e.owned && e.played<350 && !e.trend.net_gain);
+    assert(!e.link.attempted && !e.link.retain_tv);
+    in.sleeping=true; advance(5000);
+    in.sleeping=false; in.woke=true; in.port.dp=0x818a; in.usb.id++;
+    advance(50); in.woke=false; advance(6000);
+    assert(c.active && e.usb_id==21 && !c.restores && c.tv_requests==1);
+    detach();
+    assert(c.link_calls==calls && c.restores==1 && !in.policy && !c.route_changes);
+    plug(); advance(3200); in.port.mode=1; advance(1800);
+    assert(c.active && c.tv_requests==2);
+
+    for (int k=0;k<21;k++) {
+        calls=readyWake();
+        if (k<16) { advance(150); in.woke=false; }
+        switch(k) {
+            case 0: in.usb.id++; break;
+            case 1: in.port.dp=0x800a; break;
+            case 2: in.port.dp=0x4000; break;
+            case 3: in.port.power.pdo++; break;
+            case 4: in.port.power.rdo++; break;
+            case 5: in.port.allow_input_power=false; break;
+            case 6: in.port.power.power=2; break;
+            case 7: in.port.status^=0x800; break;
+            case 8: in.enabled=false; break;
+            case 9: tick+=501; break;
+            case 10: in.usb.rc=1; break;
+            case 11: in.usb.devices=2; break;
+            case 12: in.port.mode=0; break;
+            case 13: in.sleeping=true; advance(500); assert(!c.restores);
+                     in.sleeping=false; in.woke=true; break;
+            case 14: in.port.cradle=1; break;
+            case 15: in.policy=1; break;
+            case 16: in.port.status|=0x2000; break;
+            case 17: in.port.status|=0x10; break;
+            case 18: in.port.dp=0xffff; break;
+            case 19: in.port.power.rdo++; break;
+            case 20: in.woke=false; break;
+        }
+        advance(25000);
+        assert(!e.owned && !c.active && c.tv_requests==1 && !c.route_changes);
+        assert(c.link_calls==calls && c.restores==(k==14 || k==15 ? 0u:1u));
+    }
+    calls=readyWake(); advance(1000); in.enabled=false; advance(5000);
+    assert(!c.active && c.restores==1 && c.link_calls==calls);
+    readyWake(); advance(100); detach();
+    assert(!e.owned && c.restores==1 && !c.exits);
+}
 static void power(void) {
     fresh(); in.power_valid=true;in.battery=50000; game(); in.battery+=1000;
     advance(310000); Trend source=e.trend;
@@ -404,6 +472,6 @@ int main(void) {
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     powerEvents();
-    identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); adapter();
-    puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, one powered retry, audio and power tests.");
+    identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); adapter();
+    puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, retained TV signal, audio and power tests.");
 }

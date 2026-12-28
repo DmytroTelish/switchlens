@@ -32,7 +32,7 @@ typedef struct {
     uint64_t started, since, lost, retry, played, last, audio_retry;
     uint64_t wake_until;
     uint16_t wake_side;
-    bool was_playing;
+    bool was_playing, checking_signal;
     bool owned, tried_audio, sleeping, usb_seen;
     uint8_t previous_audio, requested_audio;
     const char *reason;

@@ -59,6 +59,7 @@ static void audio(Engine *e,const Input *in,bool release,uint64_t ms) {
 }
 
 static void release(Engine *e,const Input *in,uint64_t ms,const char *why) {
+    e->checking_signal=false;
     if (e->stage==Playing) e->played=ms-e->started;
     if (e->link.retain_tv) {
         e->link.retain_tv=false;
@@ -112,14 +113,37 @@ static bool poweredTV(const Engine *e,const Input *in) {
 }
 
 bool resumeValid(const Engine *e,const Input *in,uint64_t ms) {
-    return e->stage==Handshaking && e->link.retain_tv && !e->link.interrupted &&
+    return e->stage==Handshaking && !e->checking_signal && e->link.retain_tv && !e->link.interrupted &&
         ms-e->since<10000 && actionFresh(e->link.last_tick,ms) &&
         poweredTV(e,in) && same(e,in);
+}
+
+// After a second sleep the powered link can still be enabled with HPD
+// asserted. Only observe an existing pin C session with the same contract.
+static bool retainedSignal(const Engine *e,const Input *in) {
+    const Port *p=&in->port;
+    return e->link.require_c && e->link.pin==4 &&
+        e->link.ready_seen && linkAttached(&e->link,p) && !(p->status&0x2070) &&
+        (p->dp==0x808a || p->dp==0x818a);
 }
 
 static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
     LinkTest *t=&e->link;
     const Port *p=&in->port;
+    if (e->checking_signal) {
+        if (!actionFresh(t->last_tick,ms) || in->usb.id!=e->usb_id ||
+            !poweredTV(e,in) || !retainedSignal(e,in)) {
+            release(e,in,ms,"TV signal changed after wake");
+            return;
+        }
+        t->last_tick=ms;
+        if (ms-e->since>=250) {
+            e->checking_signal=t->retain_tv=false;
+            e->started=ms;
+            stage(e,Playing,ms,"TV signal retained after wake");
+        }
+        return;
+    }
     if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p))) {
         release(e,in,ms,"TV resume interrupted");
         return;
@@ -159,14 +183,25 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->link.interrupted=true;
         if (e->was_playing && in->woke && in->enabled) e->wake_until=ms+20000;
         e->was_playing=false;
-        if (e->wake_until && in->preference==LeaveSystem && !e->requested_audio &&
-            poweredTV(e,in) && !linkResumeGuard(p)) {
-            // One attempt, with a fresh USB handle, capabilities and PD contract.
+        bool hold=e->wake_until && in->preference==LeaveSystem && !e->requested_audio &&
+            poweredTV(e,in);
+        bool ready=hold && retainedSignal(e,in);
+        if (hold && (ready || !linkResumeGuard(p))) {
             e->wake_until=0;
-            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true,.retain_tv=true};
             e->usb_id=in->usb.id;
             e->played=0;
             e->trend=(Trend){0};
+            if (ready) {
+                // Drop command state, including permission to send ExitDP.
+                e->link=(LinkTest){.phase=Finished,.last_tick=ms,.require_c=true,.retain_tv=true,
+                    .interrupted=true,.ready_seen=true,.pin=4,.side=e->wake_side,
+                    .initial_role=p->power.power,.pdo=p->power.pdo,.rdo=p->power.rdo};
+                e->checking_signal=true;
+                stage(e,Handshaking,ms,"Checking existing TV signal");
+                return;
+            }
+            // Insert only. Obtain fresh capabilities before rebuilding the link.
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true,.retain_tv=true};
             stage(e,Handshaking,ms,"Reconnecting with TV policy held");
             linkStep(&e->link,p,ms,false,false);
             return;

@@ -1,6 +1,6 @@
 # Studio Switch
 
-**0.2.3 is a supervised direct-wake experiment.** The control app is
+**0.2.4 is a supervised direct-wake experiment.** The control app is
 unchanged at 0.2.2. The test service records sleep transitions and attempts
 to retain a TV selection it already owns during one powered reconnect.
 It never selects TV while asleep. It only responds after the system reports
@@ -14,6 +14,14 @@ most ten seconds of polling after the first awake sample. A changed or stale
 sample or a failed handshake takes the normal recovery path. Synchronous
 service calls can extend recovery. If the direct path cannot start, the
 earlier guarded retry through automatic mode is still available.
+
+If an already powered pin C link wakes with DP enabled and HPD high
+(`808A` or `818A`), check it for 250 ms without issuing link or mode
+commands. Require the same power role, PDO, RDO and orientation. Identify
+the display again and track its new USB handle throughout confirmation.
+A change or a gap over 500 ms aborts confirmation. No command from the
+old link, including DP exit, can run against the newly enumerated device.
+The signal and TV mode readings cannot confirm a visible image.
 
 ## Install and recovery
 
@@ -36,16 +44,19 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 
 ## Field test
 
-1. Start on HOME without a game. Use a wireless controller. Leave the AC
-   wake setting as it is for the first pass. Connect the display and wait
-   for a stable picture.
+1. Start on HOME without a game. Use a wireless controller. For comparison
+   with the AC wake enabled run, temporarily turn off **System Settings →
+   Sleep Mode → Wake When AC Adapter Is Disconnected**. This affects other
+   chargers too. [Nintendo](https://www.nintendo.com/en-gb/Support/Troubleshooting/How-to-Change-the-Sleep-Mode-Settings-on-Nintendo-Switch-1496818.html)
+   documents wake on both connection and disconnection. The service only
+   reads this setting. Connect the display and wait for a stable picture.
 2. Tap POWER once. Leave the cable attached and wait at least 30 seconds
    without touching the console or controller. If both screens are still
    off, wake the console with POWER. Allow 15 seconds for video to return.
    The lock screen is expected. If you see no picture, unplug.
-3. If the console woke itself and is stable, a second tap after a successful
-   reconnect can test sleep with power already flowing into the Switch.
-   Leave it alone for the same interval. Wake manually only if needed.
+3. If TV returns and is stable, unlock and hold HOME, then choose Sleep Mode
+   to test a second sleep with the same cable attached. Leave it alone for
+   the same interval. Wake manually only if needed.
 4. Unplug, wait ten seconds and remount in Hekate. Preserve events.csv
    and wake.csv together, plus their earlier files if present. The log
    cannot see whether a physical screen lit up or detect user intent.
@@ -67,7 +78,7 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_023 | clock init result | wake service init result | reserved | reserved |
+| boot_024 | clock init result | wake service init result | reserved | reserved |
 | psc | state | raw flags | receive through acknowledgment in ms | reserved |
 | ac_wake | 0 off, 1 on, 2 unknown | reserved | reserved | reserved |
 | awake_gap | steady seconds between awake samples | tick gap in ms | same clock source | reserved |
@@ -75,6 +86,7 @@ evidence.
 | readback | OMM policy | mode | cradle | policy owned |
 | port | controller status | DP status | USB data role | power role |
 | contract | verified input | mV | mA limit | charger type |
+| wake_pd | prior link PDO | prior link RDO | sampled PDO | sampled RDO |
 | display | matching device | device count | transient USB ID | interface count |
 | dp_action | LinkAction number | pin | holding TV | LinkPhase number |
 | policy_request, policy_result | requested policy | stage | ownership | reserved |

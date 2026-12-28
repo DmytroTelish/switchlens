@@ -74,6 +74,7 @@ static void recordPort(bool force) {
     recordWakeEvent("readback",in.policy_rc,policy,p->mode,p->cradle,engine.owned);
     recordWakeEvent("port",p->rc,p->status,p->dp,p->data,p->power.power);
     recordWakeEvent("contract",p->rc,p->allow_input_power,p->power.voltage,p->power.current,p->power.charger);
+    if (force) recordWakeEvent("wake_pd",p->rc,engine.link.pdo,engine.link.rdo,p->power.pdo,p->power.rdo);
     recordWakeEvent("display",usb.rc,displayMatch(&in),usb.devices,usb.id,usb.interfaces);
 }
 

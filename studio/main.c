@@ -133,7 +133,8 @@ static Result mode(Port *p,uint8_t *policy) {
 }
 
 static Result readReg(uint8_t reg,uint8_t *data,uint8_t n) {
-    if (suspended() || !((n==2 && (reg==3 || reg==0x18)) || (n==5 && reg==0x50) || (n==29 && reg==8))) return Skipped;
+    if (suspended() || !((n==2 && (reg==3 || reg==0x18)) ||
+        (n==5 && (reg==0x50 || reg==0x28 || reg==0x2b)) || (n==29 && reg==8))) return Skipped;
     const uint8_t list[]={0x40,1,reg,0xc1,n};
     return i2csessionExecuteCommandList(&chip,data,n,list,sizeof(list));
 }
@@ -373,7 +374,7 @@ int main(void) {
     if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) status.init_rc=Skipped;
     BootState boot={0};
     in.preference=LeaveSystem;
-    recordWakeEvent("boot_028",status.init_rc,0,0,0,0);
+    recordWakeEvent("boot_029",status.init_rc,0,0,0,0);
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
     bool resumed=false;
@@ -381,6 +382,7 @@ int main(void) {
         if (suspended()) {
             while (atomic_load(&quiet)) delay(100);
             current_generation=atomic_load(&generation);
+            in.normal_wake=false;
             collectWake(&in.woke,&sleep_requested);
             if (discoveryAwake(&engine,in.woke,nowMs())) continue;
             in.sleeping=true;
@@ -410,7 +412,7 @@ int main(void) {
             next_config=ms+1000;
         }
         recordClock(resumed);
-        if (resumed && in.woke) recordWakeReason();
+        if (resumed && in.woke && !recordWakeReason()) continue;
         if (suspended()) continue;
         update();
         if (suspended()) continue;
@@ -427,7 +429,13 @@ int main(void) {
         Stage from=engine.stage;
         Replug prior=engine.replug;
         Refresh before=engine.refresh;
+        bool sink_wake=engine.sink_resume;
+        unsigned prior_role=engine.link.initial_role;
         step(&engine,&in,nowMs());
+        if (sink_wake)
+            recordWakeEvent("sink_wake",0,in.normal_wake,engine.wake_until!=0,in.port.status,displayMatch(&in));
+        if (from==Playing && !resumed && prior_role==2 && engine.link.initial_role==1)
+            recordWakeEvent("live_input",0,prior_role,1,in.port.power.voltage,in.port.power.current);
         if (before!=engine.refresh)
             recordWakeEvent("refresh",in.port.rc,before,engine.refresh,in.port.status,in.port.dp);
         if (prior!=engine.replug)

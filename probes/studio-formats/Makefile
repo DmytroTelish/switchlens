@@ -8,7 +8,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 .PHONY: all clean
 all: StudioLab.nro
-StudioLab.elf: main.c speaker.h formats.h ../studio-lab/audio.c ../studio-lab/audio.h ../studio-lab/sound.h ../../studio/shared.h
+StudioLab.elf: main.c speaker.h formats.h transport.h transfer.h ../studio-lab/audio.c ../studio-lab/audio.h ../studio-lab/sound.h ../../studio/shared.h
 	$(CC) $(ARCH) -std=gnu11 -Os -Wall -Wextra -Werror -D__SWITCH__ \
 		-I$(LIBNX)/include -specs=$(LIBNX)/switch.specs main.c ../studio-lab/audio.c -L$(LIBNX)/lib -lnx -lm -o $@
 StudioLab.nro: StudioLab.elf StudioLab.nacp

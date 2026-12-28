@@ -27,6 +27,14 @@ jobs:
           check_host probes/studio-formats/check.c -lm
           check_host probes/studio-formats/test_speaker.c -lm
           python3 studio/verify.py
+          check_host studio/check_sink.c studio/engine.c probes/studio-link/link_test.c
+          check_host studio/sound/check_capture.c
+          check_host studio/sound/check_pcm.c
+          check_host studio/sound/check_gate.c
+          check_host studio/sound/check_stream.c -lm
+          check_host studio/sound/check_trial.c -lm
+          check_host studio/sound/check_launch.c
+          python3 -B studio/sound/verify.py
   build:
     needs: test
     runs-on: ubuntu-latest
@@ -46,10 +54,18 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE/build/libnx"
           make -C build/libnx/nx -j4 install
+          make -C probes/studio-formats
+          python3 probes/studio-formats/verify.py probes/studio-formats/StudioLab.nro
           python3 studio/build.py
+          sha256sum build/studio-switch/StudioSound.zip
           sha256sum build/studio-switch/StudioSwitch.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           path: build/studio-switch/StudioSwitch.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: build/studio-switch/StudioSound.zip
           archive: false
           if-no-files-found: error

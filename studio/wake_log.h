@@ -45,14 +45,14 @@ static void recordClock(bool resumed) {
     prior=now;
 }
 
-static void recordWakeReason(void) {
-    // Read only. Preserve the unclassified low word and result. No wake
-    // decision or sleep request is made from a numeric code.
-    if (suspended()) return;
+#include "settle.h"
+
+static bool recordWakeReason(void) {
+    if (suspended()) return false;
     u32 raw=0;
     Result rc=wake_rc;
     if (!rc) rc=serviceDispatchOut(spsmGetServiceSession(),2,raw);
-    recordWakeEvent("wake_raw",rc,rc?0:raw,0,0,0);
+    return settleWake(rc,raw);
 }
 
 static void recordPort(bool force) {

@@ -299,6 +299,49 @@ static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
     }
 }
 
+// On an attached boot, the OS may leave the port in device mode with no
+// USB identity. This is only permission to look again after a normal wake.
+// Never act on this sample or reuse it as proof of the partner or power.
+static bool waitingSink(const Engine *e,const Input *in) {
+    const Port *p=&in->port;
+    unsigned state=p->status&~0x800u;
+    return e->stage==WatchingPort && e->link.phase==WaitHost && !e->link.attempted &&
+        !e->owned && !e->wake_until && !e->usb_seen && in->enabled &&
+        !in->policy_rc && !in->policy && !in->usb.devices && !in->usb.rc &&
+        !p->cradle && !p->mode && !p->rc && (state==0x4580 || state==0x45a0) &&
+        p->dp==0x4000 && (p->data==0 || p->data==2) && p->power.power<=1;
+}
+
+// A system-negotiated change to input power need not break a working
+// video link. Never initiate a role change. Do not authorize ExitDP
+// against a connection whose original power words no longer match.
+static void followInput(Engine *e,const Input *in,uint64_t ms) {
+    const Port *p=&in->port;
+    LinkTest *t=&e->link;
+    if (e->stage!=Playing || !e->owned || !in->enabled || in->sleeping || e->sleeping ||
+        t->initial_role!=2 || !actionFresh(e->last,ms) || (e->lost && !e->power_since) ||
+        in->policy_rc || in->policy!=2 || p->mode!=1 || p->cradle || p->rc ||
+        !displayMatch(in) || in->usb.id!=e->usb_id || !knownSignal(p) ||
+        p->status!=(0x4680|t->side) || !p->allow_input_power || p->data!=1 ||
+        p->power.power!=1 || !p->power.current || !p->power.pdo || !p->power.rdo) {
+        e->power_since=0;
+        return;
+    }
+    if (!e->power_since || e->next_pdo!=p->power.pdo || e->next_rdo!=p->power.rdo) {
+        e->power_since=ms;
+        e->next_pdo=p->power.pdo;
+        e->next_rdo=p->power.rdo;
+    } else if (ms-e->power_since>=250 && ms-e->lost<1000) {
+        LinkTest next=*t;
+        next.initial_role=1;
+        next.pdo=e->next_pdo;
+        next.rdo=e->next_rdo;
+        next.interrupted=true;
+        if (linkAttached(&next,p)) *t=next;
+        e->power_since=0;
+    }
+}
+
 void step(Engine *e,const Input *in,uint64_t ms) {
     const Port *p=&in->port;
     // Only the initial observation can start discovery without first
@@ -311,15 +354,22 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     }
     Replug previous=e->replug;
     e->replug=observeReplug(e,in,ms);
+    followInput(e,in,ms);
     if (in->sleeping) {
         if (!e->sleeping) {
             e->was_playing=e->stage==Playing && e->owned && in->enabled && !e->lost;
-            e->wake_side=e->link.side;
+            // The main loop consumes the last observation after sleep.
+            // Its age includes sleep. All authorization uses new samples.
+            e->sink_resume=e->waiting_sink && in->enabled;
+            e->waiting_sink=false;
+            if (!e->sink_resume) e->wake_side=e->link.side;
             e->wake_until=0;
         }
         e->sleeping=true;
         return; // No hardware or file operations during a power transition.
     }
+    e->waiting_sink=!e->sleeping && waitingSink(e,in);
+    if (e->waiting_sink) e->wake_side=p->status&0x800;
     if (e->link.attempted && !actionFresh(e->last,ms)) e->link.interrupted=true;
     e->last=ms;
     if (!in->policy_rc) observePolicy(e,in->policy,p->cradle);
@@ -330,6 +380,13 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->link.interrupted=true;
         if (e->was_playing && in->woke && in->enabled) e->wake_until=ms+20000;
         e->was_playing=false;
+        bool discover=e->sink_resume && in->woke && in->normal_wake && in->enabled &&
+            !e->owned && !in->policy_rc && !in->policy && !p->mode && !p->cradle;
+        if (discover) {
+            e->wake_until=ms+20000;
+            stage(e,WaitReplug,ms,"Waiting for powered host");
+        }
+        e->sink_resume=false;
         bool hold=e->wake_until && in->preference==LeaveSystem && !e->requested_audio &&
             poweredTV(e,in);
         bool ready=hold && retainedSignal(e,in);
@@ -353,7 +410,8 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             linkStep(&e->link,p,ms,false,false);
             return;
         }
-        release(e,in,ms,e->wake_until?"Checking display power after wake":"Replug after wake");
+        if (!discover)
+            release(e,in,ms,e->wake_until?"Checking display power after wake":"Replug after wake");
     }
     const bool detached=!p->rc && !(p->status&0x80) && !p->dp && !p->data && !p->power.power;
     bool eligible=in->enabled && !in->policy_rc && !in->policy && displayMatch(in);

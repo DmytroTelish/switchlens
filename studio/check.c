@@ -155,6 +155,82 @@ static void connectedBoot(void) {
     assert(discoveryAwake(&e,false,tick));
     in.enabled=true; advance(5500); assert(!c.link_calls);
 }
+// Boot cable in the device role. Require new host identity after normal wake.
+static void bootPowerRecovery(void) {
+    for (int k=0;k<20;k++) {
+        reset();
+        in.preference=LeaveSystem;
+        in.port=(Port){.status=0x4da0,.dp=0x4000};
+        if (k==1) in.port.status=0x4580;
+        if (k==2) in.enabled=false;
+        if (k==3) in.port.rc=1;
+        if (k==4) in.port.cradle=1;
+        if (k==5) in.port.status|=0x2000;
+        if (k==6) in.port.dp=0x808a;
+        if (k==7) in.policy=1;
+        advance(20000);
+        assert(!c.link_calls && !c.tv_requests);
+        // The main loop sees the transition only after the OS is awake.
+        tick+=18000;
+        in.sleeping=true;
+        advance(4500);
+        in.sleeping=false; in.woke=true; in.enabled=true; in.policy=0;
+        in.normal_wake=k!=19;
+        plug();
+        in.port.status=k==1?0x4680:0x4e80;
+        in.port.allow_input_power=true;
+        in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+        if (k==8) in.port.allow_input_power=false;
+        if (k==9) in.usb.product++;
+        if (k==10) in.port.status^=0x800;
+        if (k==11) in.woke=false;
+        if (k==12) in.port.status|=0x20;
+        if (k==13) in.port.power.current=0;
+        if (k==14) in.enabled=false;
+        if (k==15) in.port.cradle=1;
+        if (k==16) in.usb.devices=0;
+        advance(50); in.woke=false; advance(1200);
+        if (k==17) in.usb.id++;
+        if (k==18) tick+=501;
+        assert(!c.link_calls);
+        advance(2400);
+        if (k<2) { in.port.mode=1; advance(800); assert(c.active); }
+        advance(22000);
+        if (k<2) {
+            assert(c.tv_requests==1 && c.link_calls==6);
+        } else {
+            assert(!c.tv_requests && !c.link_calls);
+        }
+    }
+}
+static void livePowerChange(void) {
+    for (int k=0;k<11;k++) {
+        fresh(); in.preference=LeaveSystem; game();
+        unsigned calls=c.link_calls;
+        in.port.status=0x4680;
+        in.port.allow_input_power=true;
+        in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+        if (k==1) in.port.allow_input_power=false;
+        if (k==2) in.usb.id++;
+        if (k==3) in.port.status^=0x800;
+        if (k==4) in.port.dp=0x4000;
+        if (k==5) in.port.status|=0x2000;
+        if (k==6) in.port.cradle=1;
+        if (k==7) in.port.power.current=0;
+        if (k==8) in.port.status|=0x20;
+        if (k==9) in.port.rc=1;
+        if (k==10) tick+=501;
+        advance(200);
+        assert(e.link.initial_role==2);
+        advance(6500);
+        if (!k) {
+            assert(c.active && e.link.initial_role==1 && e.owned);
+            assert(c.link_calls==calls && !c.restores && c.tv_requests==1);
+            detach();
+            assert(!e.owned && c.restores==1 && !c.exits);
+        } else assert(!c.active && !c.exits && e.link.initial_role==2);
+    }
+}
 static void identity(void) {
     for(int i=0;i<11;i++) {
         fresh();
@@ -587,58 +663,6 @@ static UsbMatch identify(void) { return observed.usb; }
 #include "preflight.h"
 #undef fresh
 #undef engine
-static unsigned offersRead, sinkEvents, offerRc, offerCount, offerDrd;
-static uint32_t readReg(uint8_t reg,uint8_t *out,uint8_t n) {
-    assert(!quiet && reg==8 && n==29);
-    ++offersRead;
-    memcpy(out,(uint8_t[]){4,0x32,0x90,1,2},5);
-    if (reject==1) out[0]=29;
-    return reject==2 ? 41:0;
-}
-static void recordWakeEvent(const char *name,uint32_t rc,unsigned a,unsigned b,unsigned c1,unsigned d) {
-    ++sinkEvents;
-    if (!strcmp(name,"sink_offer")) {
-        offerRc=rc; offerCount=a; offerDrd=c1;
-        if (!rc) assert(b==0x02019032 && d==0);
-    } else assert(!strcmp(name,"sink_psm"));
-}
-#define engine e
-#include "sink_log.h"
-#undef engine
-static void sinkTrace(void) {
-    reset(); quiet=false;
-    Supply fields={.role=1,.type=1,.mv=15000,.input=3000};
-    in.port=(Port){.status=0x4da0,.dp=0x4000};
-    for (int k=0;k<12;k++) {
-        Input restore=in;
-        if (k==0) quiet=true;
-        if (k==1) in.enabled=false;
-        if (k==2) in.port.status|=0x2000;
-        if (k==3) in.port.data=1;
-        if (k==4) in.port.rc=1;
-        if (k==5) in.port.mode=1;
-        if (k==6) in.policy=2;
-        if (k==7) in.port.status|=1;
-        if (k==8) in.port.cradle=1;
-        if (k==9) in.port.power.power=2;
-        if (k==10) in.port.dp=0x808a;
-        if (k==11) in.port.status|=8;
-        recordSink(0,&fields);
-        in=restore; quiet=false;
-    }
-    assert(!offersRead && !sinkEvents);
-    recordSink(1,&fields); fields.role=0; recordSink(0,&fields);
-    assert(!offersRead && offerRc==Skipped && !offerCount);
-    fields.role=1;
-    recordSink(0,&fields);
-    assert(offersRead==1 && !offerRc && offerCount==1 && offerDrd==1);
-    reject=1; recordSink(0,&fields);
-    assert(offerRc==Skipped && !offerCount && !offerDrd);
-    reject=2; recordSink(0,&fields);
-    assert(offerRc==41 && !offerCount && !offerDrd);
-    for (int k=0;k<15;k++) recordSink(0,&fields);
-    assert(offersRead==4 && sinkEvents==12 && !c.link_calls && !c.tv_requests);
-}
 static bool secondSample(LinkAction a, uint8_t pin) {
     observed=in;
     if (reject==40 && a==ReadBefore) observed.port.status=0x9e80;
@@ -872,7 +896,7 @@ int main(void) {
     s.power_rc=1; assert(!reportsCharging(&s));
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
-    startupTests(); powerEvents(); replugTests(); sinkTrace();
-    connectedBoot(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
-    puts("Passed startup, sink logging, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, one-shot video refresh, audio and power tests.");
+    startupTests(); powerEvents(); replugTests();
+    connectedBoot(); bootPowerRecovery(); livePowerChange(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
+    puts("Passed startup, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, one-shot video refresh, audio and power tests.");
 }

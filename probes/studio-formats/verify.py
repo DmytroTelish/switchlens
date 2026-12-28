@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 root=Path(__file__).resolve().parent
-code=(root/'main.c').read_text()+(root/'../studio-lab/audio.c').read_text()
+code=''.join((root/name).read_text() for name in ('main.c','transport.h','transfer.h'))+(root/'../studio-lab/audio.c').read_text()
 for unsafe in ("usbHsIfReset", "audctl", "i2c", '"omm"', "psm", "SetVolume", "SetAudio", "usbHsIfCtrlXfer("):
     assert unsafe not in code
 assert "usbHsQueryAvailableInterfaces" in code and "running && appletMainLoop()" in code

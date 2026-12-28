@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Foreground, manual launch of one Studio Sound trial. No boot configuration.
+#include <stdio.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#include "gate.h"
+
+#define SOUND_TITLE UINT64_C(0x4200000000534441)
+#define SOUND_STOP "sdmc:/switch/StudioSound/stop.flag"
+// Atmosphere pm::ResultProcessNotFound, module 15 description 1.
+enum { WorkerAbsent=0x20f };
+
+#ifdef __SWITCH__
+static uint64_t nowMs(void) { return armTicksToNs(armGetSystemTick())/1000000; }
+static int currentEnabled(void) { return option(ENABLE_PATH); }
+static bool readStatus(Status *out) {
+    FILE *file=fopen(STATUS_PATH,"rb");
+    if (!file) return false;
+    bool ok=fread(out,1,sizeof *out,file)==sizeof *out &&
+            fgetc(file)==EOF && !ferror(file);
+    return !fclose(file) && ok;
+}
+static int stopState(void) {
+    struct stat st;
+    if (!stat(SOUND_STOP,&st)) return 1;
+    return errno==ENOENT ? 0 : -1;
+}
+static bool createStop(void) {
+    int fd=open(SOUND_STOP,O_WRONLY|O_CREAT|O_EXCL,0600);
+    if (fd<0) return errno==EEXIST;
+    return close(fd)==0;
+}
+#endif
+
+typedef struct {
+    uint64_t entered, first, last;
+    bool ready, tracking, attempted;
+    const char *message;
+    uint32_t rc;
+} Trial;
+
+static void observe(Trial *t) {
+    Status s;
+    t->ready=false;
+    int enabled=currentEnabled();
+    if (!readStatus(&s) || !soundLive(&s,nowMs(),enabled) || stopState()!=0 ||
+        (t->tracking && s.tick<t->last)) {
+        t->tracking=false;
+        return;
+    }
+    // A status file from an earlier boot can look recent. Require a freshly
+    // published successor, including one sample from this launcher session.
+    if (!t->tracking) t->first=s.tick;
+    t->tracking=true;
+    t->last=s.tick;
+    t->ready=s.tick>t->first && s.tick>=t->entered && !t->attempted;
+}
+
+static void pollTrial(Trial *t,bool start,bool stop) {
+    observe(t);
+    if (!stop && (!start || !t->ready)) return;
+    t->rc=pmshellInitialize();
+    if (t->rc) {
+        t->message="Process manager unavailable.";
+        return;
+    }
+    u64 pid=0;
+    t->rc=pmshellGetProcessId(&pid,SOUND_TITLE);
+    if (t->rc && R_VALUE(t->rc)!=WorkerAbsent) {
+        t->message="Could not check the Studio Sound worker.";
+    } else if (stop) {
+        if (t->rc) t->message="No Studio Sound trial is running.";
+        else {
+            int flag=stopState();
+            bool ok=flag==1 || (flag==0 && createStop());
+            t->message=ok ? "Stop requested. Let the worker finish." : "Could not request a stop.";
+        }
+        t->ready=false;
+    } else if (!t->rc) {
+        t->message="Trial already running. Press + to return to the game.";
+    } else {
+        // PM can take time. Recheck all local requirements after the IPC.
+        observe(t);
+        if (!t->ready) {
+            t->message="Display status changed. No trial launched.";
+            t->rc=0;
+        } else {
+            t->attempted=true;
+            t->ready=false;
+            const NcmProgramLocation location={.program_id=SOUND_TITLE,.storageID=NcmStorageId_None};
+            t->rc=pmshellLaunchProgram(0,&location,&pid);
+            t->message=t->rc ? "Launch failed. Exit and report this code." :
+                               "Launched. Press + now and resume your saved game.";
+        }
+    }
+    pmshellExit();
+}
+
+#ifdef __SWITCH__
+int main(void) {
+    padConfigureInput(8,HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeAny(&pad);
+    consoleInit(NULL);
+    Trial t={.entered=nowMs()};
+    uint64_t next=0;
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        u64 down=padGetButtonsDown(&pad);
+        if (down&(HidNpadButton_Plus|HidNpadButton_Minus)) break;
+        uint64_t now=nowMs();
+        if (now>=next || down) {
+            pollTrial(&t,down&HidNpadButton_X,down&HidNpadButton_Y);
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SOUND     /     GAME AUDIO TEST\x1b[0m\n\n");
+            puts("  Open a saved game at its title screen first. Keep TV mode on.");
+            puts("  Press X once when ready, then + and return to the game.");
+            puts("  Wait up to 45 seconds for game sound. The quiet trial lasts");
+            puts("  30 seconds at 1/32 amplitude. No game audio is saved.");
+            puts("  Avoid sleep and unplugging until the test has finished.\n");
+            if (!t.attempted)
+                puts(t.ready ? "  READY    X  Start one trial" :
+                               "  Waiting for two live Studio Display updates and no stop flag.");
+            if (t.message) printf("\n  %s\n",t.message);
+            if (t.rc) printf("  Result %08X\n",(unsigned)t.rc);
+            puts("\n  Y  Request stop                         +  Exit launcher");
+            consoleUpdate(NULL);
+            next=now+500;
+        }
+        svcSleepThread(30000000);
+    }
+    consoleExit(NULL);
+    return 0;
+}
+#endif

@@ -45,3 +45,26 @@ with ZipFile(root/"StudioSwitch.zip","w",ZIP_DEFLATED) as z:
     for f in sorted(out.rglob("*")):
         if f.is_file():
             z.write(f,f.relative_to(out).as_posix())
+
+# The optional launcher and one-shot process are a separate artifact.
+# In particular they have no boot2 flag and no presence in the video zip.
+run(sys.executable,"sound/verify.py")
+worker=compile_target("worker","sound/worker.c","sound/capture.c")
+launcher=compile_target("launcher","sound/launcher.c")
+audio=root/"sound-sd"
+process=audio/"atmosphere/contents/4200000000534441"
+launch=audio/"switch/StudioSound"
+audio_stage=root/"sound-exefs"
+for p in (process,launch,audio_stage):
+    p.mkdir(parents=True,exist_ok=True)
+run(tools/"elf2nso",worker,audio_stage/"main")
+run(tools/"npdmtool","sound/config.json",audio_stage/"main.npdm")
+run(tools/"build_pfs0",audio_stage,process/"exefs.nsp")
+run(tools/"nacptool","--create","Studio Sound","Switchlens fork","0.1.0",root/"sound.nacp")
+run(tools/"elf2nro",launcher,launch/"StudioSound.nro","--icon="+str(nx/"default_icon.jpg"),
+    "--nacp="+str(root/"sound.nacp"))
+run(sys.executable,"sound/verify.py",audio)
+with ZipFile(root/"StudioSound.zip","w",ZIP_DEFLATED) as z:
+    for f in sorted(audio.rglob("*")):
+        if f.is_file():
+            z.write(f,f.relative_to(audio).as_posix())

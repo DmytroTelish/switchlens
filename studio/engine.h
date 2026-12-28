@@ -15,7 +15,7 @@ typedef struct {
     UsbMatch usb;
     uint32_t policy_rc, audio_rc, battery;
     uint8_t policy, preference, audio;
-    bool enabled, sleeping, woke, power_valid, charging;
+    bool enabled, sleeping, woke, power_valid, charging, normal_wake;
 } Input;
 typedef enum { WatchingPort, Handshaking, SwitchingTV, Playing, Restoring,
                ClearingDP, WaitReplug } Stage;
@@ -33,12 +33,14 @@ typedef struct {
     uint32_t usb_id, tv_rc, restore_rc, audio_set_rc, restores;
     uint64_t started, since, lost, retry, played, last, audio_retry;
     uint64_t wake_until;
+    uint64_t power_since;
+    uint32_t next_pdo,next_rdo;
     uint16_t wake_side;
     Refresh refresh;
     Replug replug;
     uint64_t empty_since;
     uint16_t source_side;
-    bool was_playing;
+    bool was_playing, waiting_sink, sink_resume;
     bool observed, owned, tried_audio, sleeping, usb_seen;
     uint8_t previous_audio, requested_audio;
     const char *reason;

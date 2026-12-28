@@ -1,6 +1,6 @@
 # Studio Switch
 
-**0.2.9 service trial with the 0.2.6 control app.** Discovery starts as
+**0.2.10 service trial with the 0.2.6 control app.** Discovery starts as
 soon as the OS services are ready. A display connected before boot can
 leave the Switch in USB device mode. In that state it cannot identify the
 display. A manual sleep and wake can give the OS a chance to negotiate input power. The service
@@ -44,6 +44,13 @@ as a USB host. This works even when TV was never active before sleep.
 It requires fresh identity, matching cable orientation, confirmed input
 power, automatic handheld policy, then normal stability and pin checks.
 If any check fails after qualifying the peer, unplug before retrying.
+
+The service can also discover a display first attached during sleep. If the last
+idle handheld sample showed an empty port, the first sample after a normal
+wake must already identify one Studio Display, verified incoming power and
+a clean idle host. It binds the new orientation then waits for two seconds of
+stable readings. A missed identity, stale status, disabled service or changed
+partner still requires a replug. No power negotiation is initiated.
 
 When the OS changes an active link from output to input power without
 sleep, the service checks the same display, orientation, verified input
@@ -139,7 +146,7 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_029` at service entry, `services` when initialization finishes
+Look for `boot_0210` at service entry, `services` when initialization finishes
 and `first_port` on the first port reading. Use the tick differences to
 measure setup time. The first USB match can arrive on a later poll.
 Within a boot sort by generation and then system ticks
@@ -151,7 +158,8 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_029 | reserved | reserved | reserved | reserved |
+| empty_wake | normal wake | retry window open | port status | display matched |
+| boot_0210 | reserved | reserved | reserved | reserved |
 | services | startup step (10 ready) | retries | clock init result | wake service init result |
 | first_port | enabled | controller status | DP status | USB match |
 | power_words | reported PDO | reported RDO | controller status | DP status |

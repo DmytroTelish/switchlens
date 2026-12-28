@@ -374,7 +374,7 @@ int main(void) {
     if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) status.init_rc=Skipped;
     BootState boot={0};
     in.preference=LeaveSystem;
-    recordWakeEvent("boot_029",status.init_rc,0,0,0,0);
+    recordWakeEvent("boot_0210",status.init_rc,0,0,0,0);
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
     bool resumed=false;
@@ -430,8 +430,11 @@ int main(void) {
         Replug prior=engine.replug;
         Refresh before=engine.refresh;
         bool sink_wake=engine.sink_resume;
+        bool empty_wake=engine.sleeping && engine.empty_before_sleep;
         unsigned prior_role=engine.link.initial_role;
         step(&engine,&in,nowMs());
+        if (empty_wake)
+            recordWakeEvent("empty_wake",0,in.normal_wake,engine.wake_until!=0,in.port.status,displayMatch(&in));
         if (sink_wake)
             recordWakeEvent("sink_wake",0,in.normal_wake,engine.wake_until!=0,in.port.status,displayMatch(&in));
         if (from==Playing && !resumed && prior_role==2 && engine.link.initial_role==1)

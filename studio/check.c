@@ -155,6 +155,66 @@ static void connectedBoot(void) {
     assert(discoveryAwake(&e,false,tick));
     in.enabled=true; advance(5500); assert(!c.link_calls);
 }
+// 0.2.9 saw 45A0 at boot, 0020 immediately before sleep, then a
+// powered display on the opposite orientation after two power cycles.
+// Only a fresh, clean host on a normal wake may start discovery here.
+static void emptyToPoweredWake(void) {
+    for (int k=0;k<26;k++) {
+        reset(); in.preference=LeaveSystem; tick=10610;
+        in.port=(Port){.status=0x45a0,.dp=0x4000};
+        advance(24900);
+        tick=35548;
+        in.port=(Port){.status=k==1 ? 0 : 0x0020};
+        if (k==2) in.enabled=false;
+        if (k==3) in.port.rc=1;
+        if (k==4) in.usb.devices=1;
+        if (k==5) in.policy=1;
+        if (k==6) in.port.status|=1;
+        if (k==7) in.port.data=2;
+        if (k==8) in.port.dp=0x4000;
+        if (k==9) in.usb.rc=1;
+        if (k==10) in.port.power.power=1;
+        advance(750);
+        tick=40134;in.sleeping=true;in.woke=true;
+        step(&e,&in,tick);
+        if (k!=1) { tick=69247;step(&e,&in,tick); }
+        assert(!c.link_calls && !c.tv_requests);
+        tick=71801;in.sleeping=false;in.normal_wake=k!=11;
+        in.enabled=true;in.policy=0;plug();
+        in.usb.id=13;in.usb.interfaces=8;in.usb.protocol=32;
+        in.port.status=k==1?0x4680:0x4e80;
+        in.port.allow_input_power=true;
+        in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+        if (k==12) in.woke=false;
+        if (k==13) in.port.allow_input_power=false;
+        if (k==14) in.usb.product++;
+        if (k==15) in.port.status|=0x20;
+        if (k==16) in.port.mode=1;
+        if (k==17) in.policy=2;
+        if (k==18) in.port.cradle=1;
+        if (k==19) in.enabled=false;
+        if (k==20) in.port.power.current=0;
+        advance(50); in.woke=false; advance(1350);
+        if (k==21) in.port.status^=0x800;
+        if (k==22) in.usb.id++;
+        if (k==23) tick+=501;
+        if (k==24) in.port.power.rdo++;
+        if (k==25) in.port.allow_input_power=false;
+        advance(550);
+        assert(!c.link_calls && !c.tv_requests);
+        advance(1700);
+        if (k<2) {
+            assert(c.tv_requests==1 && c.dp_commands==3);
+            in.port.mode=1;
+            advance(21000);
+            assert(c.active && c.tv_requests==1 && !c.restores && !c.exits);
+        } else {
+            advance(21000);
+            assert(!c.link_calls && !c.tv_requests);
+        }
+    }
+}
+
 // Boot cable in the device role. Require new host identity after normal wake.
 static void bootPowerRecovery(void) {
     for (int k=0;k<20;k++) {
@@ -897,6 +957,6 @@ int main(void) {
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     startupTests(); powerEvents(); replugTests();
-    connectedBoot(); bootPowerRecovery(); livePowerChange(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
+    connectedBoot(); emptyToPoweredWake(); bootPowerRecovery(); livePowerChange(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
     puts("Passed startup, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, one-shot video refresh, audio and power tests.");
 }

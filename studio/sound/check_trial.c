@@ -153,6 +153,48 @@ static void liveVolume(void) {
     assert(!levels[0].packets && !levels[31].packets);
     assert(levels[1].packets==1000 && levels[1].nonzero==850);
 }
+// Exercise the real PCM16 -> packed PCM24 path with run 004's
+// measured input peak. Changing boost must never bypass mute or ramp.
+static void boostPlayback(void) {
+    const int want[]={663996,1327992,2655984,5311968};
+    int16_t input[3072];
+    for (int i=0;i<3072;i+=2) { input[i]=8091;input[i+1]=-8091; }
+    q=(PcmQueue){0};
+    pcmFeed(input,1536,&q);
+    uint8_t buf[288];
+    playMode=true;
+    setMix((SoundSettings){100,false,0});
+    resetOutput();
+    int last=0;
+    for (unsigned ms=0;ms<4100;ms++) {
+        if (!(ms%1000) && ms<4000) setMix((SoundSettings){100,false,ms/1000});
+        if (ms==4000) setMix((SoundSettings){100,true,3});
+        if (ms==4020) setMix((SoundSettings){0,false,3});
+        if (ms==4040) setMix((SoundSettings){100,false,4});
+        if (ms==4060) setMix((SoundSettings){100,false,3});
+        pcmFeed(input,48,&q);
+        assert(nextGamePacket(buf,48000,ms)==288);
+        int l=read24(buf),r=read24(buf+3);
+        assert(l>=0 && l<=5312000 && l==-r);
+        if (ms>3 && ms<4000) assert(l>=last && l-last<=3400);
+        if (ms%1000==999) assert(l==want[ms/1000]);
+        if (ms>=4000 && ms<4060) assert(!l);
+        if (ms>=4060) assert(l>last && l-last<=3400);
+        last=l;
+    }
+    // At 0.5 percentage points/ms, first reach 100% after 150 packets.
+    assert(fullMs[0]==851 && fullMs[1]==801 && fullMs[2]==601 && fullMs[3]==201);
+    playMode=false;
+    setMix((SoundSettings){100,false,3});
+    resetOutput();
+    for (unsigned ms=0;ms<2600;ms++) {
+        pcmFeed(input,48,&q);
+        assert(nextGamePacket(buf,48000,ms)==288);
+        int v=read24(buf);
+        if (ms<600) assert(v>=-166000 && v<=166000);
+        else assert(v>=0 && v<=664000);
+    }
+}
 int main(void) {
     ApplicationWait w={.launcher=166,.worker=192};
     assert(sampleApplication(&w,0,0,166)==WaitingApp);
@@ -206,5 +248,6 @@ int main(void) {
     }
     outputTrial();
     liveVolume();
+    boostPlayback();
     puts("Audible feed required, silence timeout, 48kHz, teardown and 30s reference trial passed.");
 }

@@ -40,7 +40,7 @@ typedef struct {
     Replug replug;
     uint64_t empty_since;
     uint16_t source_side;
-    bool was_playing, waiting_sink, sink_resume;
+    bool was_playing, waiting_sink, sink_resume, empty_before_sleep;
     bool observed, owned, tried_audio, sleeping, usb_seen;
     uint8_t previous_audio, requested_audio;
     const char *reason;

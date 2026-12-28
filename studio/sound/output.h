@@ -12,9 +12,19 @@ enum { TrialMs=30000, PlayMs=12*60*60*1000, EndReference=TrialMs-SpeakerDuration
 static atomic_uint targetVolume=DefaultVolume;
 static atomic_bool manualStop;
 static bool playMode;
-static unsigned halfSteps,volumeChanges,lastVolume,mutedMs,activeMs;
+static unsigned fullMs[4];
+static unsigned halfSteps,volumeChanges,lastVolume,lastBoost,mutedMs,activeMs;
 static inline void setVolume(unsigned percent) {
     atomic_store(&targetVolume,percent<=100 ? percent : 0);
+}
+static inline void setMix(SoundSettings settings) {
+    unsigned v=settings.volume,b=settings.boost;
+    if (settings.muted || v>100 || b>3 || !playMode) {
+        setVolume(settings.muted || b>3 ? 0 : v);
+        return;
+    }
+    // Publish the pair atomically. The low byte holds the slider.
+    atomic_store(&targetVolume,v | (b<<8));
 }
 static inline bool shouldDrain(void) { return atomic_load(&manualStop); }
 static inline unsigned sessionMs(void) { return playMode ? PlayMs : TrialMs; }
@@ -77,21 +87,33 @@ static uint32_t gain=GameGain;
 static inline void resetOutput(void) {
     gain=GameGain;
     volumeChanges=mutedMs=activeMs=0;
-    lastVolume=atomic_load(&targetVolume);
+    unsigned control=atomic_load(&targetVolume);
+    lastVolume=control&255;
+    lastBoost=control>>8;
     halfSteps=2*(lastVolume<DefaultVolume ? lastVolume : DefaultVolume);
     memset(levels,0,sizeof levels);
+    memset(fullMs,0,sizeof fullMs);
 }
 // 25% retains the 0.1.2 signal. Increases ramp by 0.5 percentage points
 // per millisecond. Decreases and mute apply to the next generated packet.
 static inline void applyVolume(uint8_t *out,bool reference) {
-    unsigned v=atomic_load(&targetVolume);
-    if (v!=lastVolume) { volumeChanges++;lastVolume=v; }
+    unsigned control=atomic_load(&targetVolume);
+    unsigned level=control&255, boost=control>>8;
+    if (level!=lastVolume || boost!=lastBoost) {
+        volumeChanges++;
+        lastVolume=level;
+        lastBoost=boost;
+    }
+    // Boost follows the limiter. At 8x, both channels remain bounded
+    // to 166000 * 4 * 8 = 5312000, below signed PCM24 full scale.
+    unsigned v=level<<boost;
     halfSteps=halfSteps<2*v ? halfSteps+1 : 2*v;
+    if (playMode && level==100 && halfSteps==2*v) fullMs[boost]++;
     if (!halfSteps) { mutedMs++;memset(out,0,288);return; }
     if (halfSteps==2*DefaultVolume || (reference && halfSteps>2*DefaultVolume)) return;
     for (unsigned i=0;i<96;i++,out+=3) {
         int32_t sample=unpackSample(out);
-        uint32_t bits=(uint32_t)(sample*(int32_t)halfSteps/(2*DefaultVolume));
+        uint32_t bits=(uint32_t)(sample*(int64_t)halfSteps/(2*DefaultVolume));
         out[0]=(uint8_t)bits;
         out[1]=(uint8_t)(bits>>8);
         out[2]=(uint8_t)(bits>>16);

@@ -6,11 +6,12 @@
 #include <string.h>
 
 #define SOUND_SETTINGS "sdmc:/switch/StudioSound/control.ini"
-typedef struct { unsigned volume; bool muted; } SoundSettings;
-enum { DefaultVolume=25, SettingsSize=sizeof("volume=025\nmute=0\n")-1 };
+typedef struct { unsigned volume; bool muted; unsigned boost; } SoundSettings;
+enum { DefaultVolume=25, BoostSize=8, LegacySize=sizeof("volume=025\nmute=0\n")-1, SettingsSize=BoostSize+LegacySize };
 
 // A truncated or malformed update must never become a volume increase.
 static inline bool readSettings(const char *path,SoundSettings *out) {
+    out->boost=0;
     out->volume=DefaultVolume;
     out->muted=true;
     FILE *fp=fopen(path,"rb");
@@ -19,10 +20,19 @@ static inline bool readSettings(const char *path,SoundSettings *out) {
         out->muted=false;
         return true;
     }
-    char b[SettingsSize+1];
-    size_t n=fread(b,1,sizeof b,fp);
+    char raw[SettingsSize+1],*b=raw;
+    size_t n=fread(raw,1,sizeof raw,fp);
     bool error=ferror(fp);
-    if (fclose(fp) || error || n!=SettingsSize || memcmp(b,"volume=",7) ||
+    if (fclose(fp) || error) return false;
+    // 0.2.0 has no prefix. A partial boosted record cannot become a
+    // legacy record, even if truncated to exactly the old byte length.
+    unsigned boost=0;
+    if (n==SettingsSize) {
+        if (memcmp(b,"boost=",6) || b[6]<'0' || b[6]>'3' || b[7]!='\n') return false;
+        boost=b[6]-'0';
+        b+=BoostSize;
+    } else if (n!=LegacySize) return false;
+    if (memcmp(b,"volume=",7) ||
         memcmp(b+10,"\nmute=",6) || (b[16]!='0' && b[16]!='1') || b[17]!='\n') return false;
     unsigned v=0;
     for (unsigned i=7;i<10;i++) {
@@ -30,17 +40,18 @@ static inline bool readSettings(const char *path,SoundSettings *out) {
         v=v*10+(unsigned)(b[i]-'0');
     }
     if (v>100 || v%5) return false;
+    out->boost=boost;
     out->volume=v;
     out->muted=b[16]=='1';
     return true;
 }
 
 static inline bool writeSettings(const char *path,SoundSettings s) {
-    if (s.volume>100 || s.volume%5) return false;
+    if (s.boost>3 || s.volume>100 || s.volume%5) return false;
     FILE *fp=fopen(path,"wb");
     if (!fp) return false;
-    int n=fprintf(fp,"volume=%03u\nmute=%d\n",s.volume,(int)s.muted);
+    int n=fprintf(fp,"boost=%u\nvolume=%03u\nmute=%d\n",s.boost,s.volume,(int)s.muted);
     SoundSettings check;
     return !fclose(fp) && n==SettingsSize && readSettings(path,&check) &&
-           check.volume==s.volume && check.muted==s.muted;
+           check.boost==s.boost && check.volume==s.volume && check.muted==s.muted;
 }

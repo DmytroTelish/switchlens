@@ -1,4 +1,4 @@
-# Studio Sound 0.2.0
+# Studio Sound 0.2.1
 
 Manual Apple Studio Display playback for Switch firmware 23.x with Studio Switch in TV mode. The audio worker has no boot flag. It leaves system volume, routing, power and the video service alone.
 
@@ -6,12 +6,12 @@ Manual Apple Studio Display playback for Switch firmware 23.x with Studio Switch
 
 1. With the Switch in handheld mode, connect the display and wait for TV. Start a saved game normally. Use an audible scene with a wireless controller.
 2. Open Ultrahand with its configured shortcut and select **Overlays → Studio Sound**. Wait for **Ready for audio**, then press **A** on **Start game audio**. The panel needs two fresh video status updates. Allow several seconds.
-3. Use **Left / Right** on the slider to change the display mix in 5% steps. **Mute** preserves the slider position. Close the overlay with **B** and return to the game. Opening the panel alone never starts capture. The worker continues when the overlay closes.
+3. Use **Left / Right** on the slider to change the display mix in 5% steps. **Mute** preserves the slider position. For a quiet game, start with low volume and press **A** on **Game boost** to step from Off through +6, +12 and +18 dB, then back to Off. Allow two seconds to hear each change. The boost applies only to game mode. Close the overlay with **B** and return to the game. Opening the panel alone never starts capture. The worker continues when the overlay closes.
 4. Reopen the overlay when needed. Use **Stop / reset** before sleeping, exiting the game or disconnecting. While the worker runs this requests a stop. When the worker is absent this clears stale requests.
 
 **Worker running** means the process exists. It can still be waiting for the first nonzero audio. Allow up to 45 seconds. Once playback begins, game mode has no test pulses. It continues until stopped, the selected application exits or changes, the display or power state interrupts playback, or the 12-hour session limit is reached. Start again after a stop or wake.
 
-The level is local to Studio Sound. **25%** matches version 0.1.2. Increase gradually. **100%** allows up to four times that amplitude. The limiter scales both stereo channels together. Mute and zero volume send silence. The monitor checks settings approximately every 200 ms and increases ramp up over at most 200 ms. The overlay saves changes in `switch/StudioSound/control.ini`. A missing file starts at 25% and a malformed file mutes the stream. If a write fails, check the SD before retrying.
+The level is local to Studio Sound. **25%** matches version 0.1.2. Increase gradually. With boost off, **100%** allows up to four times that amplitude. Each boost step doubles game amplitude. At maximum boost and volume, peaks are limited to 5,312,000 in signed PCM24 (about −4 dBFS). The limiter scales both stereo channels together. Mute and zero volume send silence. The monitor checks settings approximately every 200 ms and a full increase takes up to 200 ms without boost or 1.6 seconds at maximum boost. The overlay saves changes in `switch/StudioSound/control.ini`. Legacy settings from 0.2.0 keep their previous volume with boost off. The new format saves boost between sessions. A missing file starts at 25% and a malformed file mutes the stream. If a write fails, check the SD before retrying.
 
 ## Homebrew Menu fallback and speaker test
 
@@ -30,6 +30,7 @@ If the console stalls, unplug and stop. A reboot may be necessary. Never change 
 Use a saved game and a scene with continuous sound. Check Start, 25%, 50%, mute for several seconds, unmute, then close the overlay. Play beyond 30 seconds. Reopen and stop. Check that video and HOME still respond. Preserve `switch/StudioSound/run-*.txt` and the Studio Switch logs. The worker records levels and timing, without storing audio or process IDs.
 
 - `mode`, `initial_level`, `level` and `changes` show the playback mode and effective volume changes seen by the audio loop.
+- `initial_boost_db` and `boost_db` show the starting and ending effective boost. `full_ms_0`, `full_ms_6`, `full_ms_12` and `full_ms_18` count packets generated with 100% volume after ramp-up for each boost setting.
 - `muted_ms` counts packets silenced by volume or mute. `active_ms` counts application packets containing a nonzero sample across the session. `read_errors` counts unsuccessful settings reads.
 - `out` measures the final packed samples just before USB submission. Detailed one-second rows cover the first 30 seconds. During the speaker test the opening and closing pulses have their own rows. `ms` is the playback offset. Each packet spans 1 ms. `peak` and `rms` give left and right magnitudes in signed 24-bit units.
 - The last summary's `peak` uses 16-bit input units and includes the wait before playback. `silence` counts queue underruns. A silent application can still report zero underruns. Use `completed` to check transfers and `idle` for restoration.

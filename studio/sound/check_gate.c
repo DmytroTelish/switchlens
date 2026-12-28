@@ -20,14 +20,29 @@ static void checkReasons(Status s) {
     char dir[]="/tmp/studio-gate-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     SoundSettings cfg;
-    assert(readSettings("control.ini",&cfg) && cfg.volume==25 && !cfg.muted);
-    for (unsigned n=0;n<=100;n+=5) {
-        assert(writeSettings("control.ini",(SoundSettings){n,true}));
-        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.muted);
-        assert(writeSettings("control.ini",(SoundSettings){n,false}));
-        assert(readSettings("control.ini",&cfg) && cfg.volume==n && !cfg.muted);
+    assert(readSettings("control.ini",&cfg) && cfg.volume==25 && !cfg.muted && !cfg.boost);
+    const char *old="volume=100\nmute=0\n";
+    writeSample("control.ini",old,strlen(old));
+    assert(readSettings("control.ini",&cfg) && cfg.volume==100 && !cfg.muted && !cfg.boost);
+    const char *loud="boost=3\nvolume=100\nmute=0\n";
+    writeSample("control.ini",loud,strlen(loud));
+    assert(readSettings("control.ini",&cfg) && cfg.volume==100 && !cfg.muted);
+    assert(cfg.boost==3);
+    const char *bad="boost=4\nvolume=100\nmute=0\n";
+    writeSample("control.ini",bad,strlen(bad));
+    assert(!readSettings("control.ini",&cfg) && cfg.muted && !cfg.boost);
+    assert(!writeSettings("control.ini",(SoundSettings){100,false,4}));
+    for (size_t i=0;i<strlen(loud);i++) {
+        writeSample("control.ini",loud,i);
+        assert(!readSettings("control.ini",&cfg) && cfg.muted);
     }
-    assert(!writeSettings("control.ini",(SoundSettings){101,false}));
+    for (unsigned b=0;b<=3;b++) for (unsigned n=0;n<=100;n+=5) {
+        assert(writeSettings("control.ini",(SoundSettings){n,true,b}));
+        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.boost==b && cfg.muted);
+        assert(writeSettings("control.ini",(SoundSettings){n,false,b}));
+        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.boost==b && !cfg.muted);
+    }
+    assert(!writeSettings("control.ini",(SoundSettings){101,false,0}));
     const char *junk[]={"","volume=090\n","volume=101\nmute=0\n","volume=000\nmute=2\n",
                         "volume=050\nmute=1\nextra","volume=-01\nmute=0\n"};
     for (int k=0;k<6;k++) {

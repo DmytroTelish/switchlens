@@ -133,6 +133,7 @@ bool discoveryAwake(Engine *e,bool woke,uint64_t ms) {
     e->link=(LinkTest){.phase=phase,.last_tick=ms};
     e->usb_seen=false;
     e->replug=NoBaseline;
+    e->empty_before_sleep=false;
     return true;
 }
 
@@ -356,6 +357,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     e->replug=observeReplug(e,in,ms);
     followInput(e,in,ms);
     if (in->sleeping) {
+        if (!in->enabled) e->empty_before_sleep=false;
         if (!e->sleeping) {
             e->was_playing=e->stage==Playing && e->owned && in->enabled && !e->lost;
             // The main loop consumes the last observation after sleep.
@@ -367,6 +369,15 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         }
         e->sleeping=true;
         return; // No hardware or file operations during a power transition.
+    }
+    // Empty authorizes a fresh look only. It never grants permission
+    // to ignore a nonzero command result on the new connection.
+    if (!e->sleeping) {
+        e->empty_before_sleep=e->stage==WatchingPort && e->link.phase==WaitHost &&
+            !e->owned && !e->link.attempted && !e->wake_until && !e->usb_seen &&
+            in->enabled && !in->policy_rc && !in->policy && !in->usb.rc && !in->usb.devices &&
+            !p->rc && !p->cradle && !p->mode && !p->dp && !p->data && !p->power.power &&
+            (p->status==0 || p->status==0x0020);
     }
     e->waiting_sink=!e->sleeping && waitingSink(e,in);
     if (e->waiting_sink) e->wake_side=p->status&0x800;
@@ -380,9 +391,16 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->link.interrupted=true;
         if (e->was_playing && in->woke && in->enabled) e->wake_until=ms+20000;
         e->was_playing=false;
-        bool discover=e->sink_resume && in->woke && in->normal_wake && in->enabled &&
+        // An empty port has no previous side. Bind it only from an
+        // already qualified powered host on this first fresh wake sample.
+        bool new_host=e->empty_before_sleep && displayMatch(in) &&
+            (p->status&~0x800u)==0x4680 && p->allow_input_power &&
+            p->power.power==1 && p->power.current && !linkGuard(p);
+        e->empty_before_sleep=false;
+        bool discover=(e->sink_resume || new_host) && in->woke && in->normal_wake && in->enabled &&
             !e->owned && !in->policy_rc && !in->policy && !p->mode && !p->cradle;
         if (discover) {
+            if (new_host) e->wake_side=p->status&0x800;
             e->wake_until=ms+20000;
             stage(e,WaitReplug,ms,"Waiting for powered host");
         }

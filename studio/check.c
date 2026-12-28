@@ -363,6 +363,16 @@ static void retainedSignal(void) {
     assert(!c.active && c.restores==1 && c.link_calls==calls);
     readyWake(); advance(100); detach();
     assert(!e.owned && c.restores==1 && !c.exits);
+    // A later wake can still require a fresh negotiation.
+    readyWake(); advance(800); assert(c.active);
+    in.sleeping=true; advance(5000);
+    in.sleeping=false; in.woke=true; in.port.dp=0x4000; in.usb.id++;
+    advance(50); in.woke=false; advance(5000);
+    assert(c.active && c.dp_commands==9 && !c.restores && c.tv_requests==1);
+    // An enabled signal alone cannot bridge a source-to-sink role change.
+    resumeSession(); in.port.dp=0x808a;
+    advance(50); in.woke=false; advance(25000);
+    assert(!c.active && !e.owned && c.restores==1 && c.dp_commands==3);
 }
 static void power(void) {
     fresh(); in.power_valid=true;in.battery=50000; game(); in.battery+=1000;

@@ -44,8 +44,8 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 
 ## Field test
 
-1. Start on HOME without a game. Use a wireless controller. For comparison
-   with the AC wake enabled run, temporarily turn off **System Settings →
+1. Start on HOME without a game. Use a wireless controller. To isolate the
+   power transition, you can temporarily turn off **System Settings →
    Sleep Mode → Wake When AC Adapter Is Disconnected**. This affects other
    chargers too. [Nintendo](https://www.nintendo.com/en-gb/Support/Troubleshooting/How-to-Change-the-Sleep-Mode-Settings-on-Nintendo-Switch-1496818.html)
    documents wake on both connection and disconnection. The service only
@@ -69,7 +69,8 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Each boot starts with boot_023. Within a boot sort by generation and then
+Look for `boot_024` for this build or `boot_023` for the prior build.
+Within a boot sort by generation and then
 system ticks in milliseconds. Event-specific integer fields a to d are
 decimal. The result field rc is hexadecimal. Ignore payloads of failed
 queries. Zero is success, 7FFFFFFF is a skipped request. The notifications

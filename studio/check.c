@@ -433,9 +433,12 @@ static bool quiet;
 static uint64_t nowMs(void) { return tick; }
 static bool suspended(void) { return quiet; }
 static uint32_t mode(Port *p,uint8_t *policy) {
-    p->mode=observed.port.mode;p->cradle=observed.port.cradle;
+    if (observed.policy_rc) return observed.policy_rc;
     *policy=observed.policy;
-    return observed.policy_rc;
+    observePolicy(&e,*policy,false);
+    p->mode=observed.port.mode;p->cradle=observed.port.cradle;
+    observePolicy(&e,*policy,p->cradle);
+    return 0;
 }
 static uint32_t portState(Port *p) {
     uint32_t m=p->mode,c0=p->cradle;
@@ -485,9 +488,12 @@ static void restartFailures(void) {
         unsigned calls=readyWake();
         reject=k; advance(15000);
         assert(!c.active && !e.owned && !c.restarts && c.link_calls==calls);
-        assert(c.tv_requests==1 && c.restores==1 && !c.exits && !c.route_changes);
+        // A policy or cradle change on the action sample permanently
+        // transfers ownership, even if the next sample says TV again.
+        assert(c.tv_requests==1 && !c.exits && !c.route_changes);
+        assert(c.restores==(k==23 || k==25 ? 0u:1u));
     }
-    for (int k=0;k<18;k++) {
+    for (int k=0;k<19;k++) {
         unsigned calls=readyWake();
         reject=k==0?6:7;
         advance(300); in.woke=false;
@@ -512,6 +518,7 @@ static void restartFailures(void) {
             case 15: in.port=(Port){0}; in.usb=(UsbMatch){0}; break;
             case 16: in.port.dp=0x4000; advance(1500); in.usb.id++; break;
             case 17: in.port.dp=0x4000; advance(1500); in.port.dp=0x808a; break;
+            case 18: in.port.dp=0x4000; advance(300); in.port.status|=0x10; break;
         }
         advance(25000);
         assert(!e.owned && !c.active && !c.exits && !c.route_changes);
@@ -531,6 +538,13 @@ static void restartFailures(void) {
         readyWake(); reject=k?8:5; advance(16000);
         assert(!e.owned && !c.active && c.restarts==1 && c.restores==1 && !c.exits);
     }
+    // Invalid high bits must not buy 200 ms of signal stability.
+    readyWake();
+    for (int n=0;n<100 && e.link.phase!=Watching;n++) advance(50);
+    assert(e.link.phase==Watching);
+    in.port.dp=0xffff; advance(200); in.port.dp=0x808a; advance(50);
+    assert(!c.active);
+    advance(5000); assert(!e.owned && c.restores==1 && !c.exits);
 }
 static void adapter(void) {
     Port p={0};
@@ -539,7 +553,10 @@ static void adapter(void) {
     assert(sampleFresh(&p));
     assert(!freshRestart());
     assert(linkCanAct(&e.link,&p,ReadBefore,0));
+    observed.port.status|=0x10;
+    assert(!sampleFresh(&p));
     for (int i=0;i<12;i++) {
+        resumeSession(); advance(2050);
         observed=in; quiet=false;
         switch(i) {
             case 0:observed.policy=0;break;

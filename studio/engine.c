@@ -115,7 +115,14 @@ static bool poweredTV(const Engine *e,const Input *in) {
 bool resumeValid(const Engine *e,const Input *in,uint64_t ms) {
     return e->stage==Handshaking && e->restart==NoRestart && e->link.retain_tv && !e->link.interrupted &&
         ms-e->since<10000 && actionFresh(e->link.last_tick,ms) &&
+        // A late stop error can arrive during idle confirmation or even
+        // on the final independent sample for ReadBefore or Enter.
+        (e->link.attempted || !(in->port.status&0x70)) &&
         poweredTV(e,in) && same(e,in);
+}
+
+static bool knownSignal(const Port *p) {
+    return p->dp==0x808a || p->dp==0x818a;
 }
 
 // On 0.2.4 HPD stayed asserted after sleep while both screens were dark.
@@ -124,7 +131,7 @@ static bool retainedSignal(const Engine *e,const Input *in) {
     const Port *p=&in->port;
     return e->link.require_c && e->link.pin==4 &&
         e->link.ready_seen && linkAttached(&e->link,p) && !(p->status&0x2070) &&
-        (p->dp==0x808a || p->dp==0x818a);
+        knownSignal(p);
 }
 
 // Only the synchronous stop call may pass this preflight. The old DP
@@ -179,7 +186,8 @@ static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
         restartTV(e,in,ms);
         return;
     }
-    if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p))) {
+    if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p)) ||
+        (t->phase==Watching && (p->dp&0x8080)==0x8080 && !knownSignal(p))) {
         release(e,in,ms,"TV resume interrupted");
         return;
     }

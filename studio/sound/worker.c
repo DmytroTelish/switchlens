@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "gate.h"
+#include "ticket.h"
 #include "capture.h"
 #include "pcm.h"
 #include "../../probes/studio-formats/speaker.h"
@@ -97,11 +98,16 @@ static void power(void *unused) {
     while (!atomic_load(&done)) {
         Result rc=eventWait(&listener.event,25000000);
         if (R_VALUE(rc)==KERNELRESULT(TimedOut)) continue;
-        atomic_store(&cancelled,true);
-        atomic_store(&transition,true);
-        PscPmState state;
-        if (rc || pscPmModuleGetRequest(&listener,&state,NULL) ||
-            pscPmModuleAcknowledge(&listener,state)) break;
+        PscPmState state=PscPmState_Awake;
+        if (!rc) rc=pscPmModuleGetRequest(&listener,&state,NULL);
+        if (stopOnPower(rc,state)) {
+            atomic_store(&cancelled,true);
+            atomic_store(&transition,true);
+        }
+        if (rc || pscPmModuleAcknowledge(&listener,state)) {
+            atomic_store(&cancelled,true);
+            break;
+        }
     }
     pscPmModuleFinalize(&listener);
     eventClose(&listener.event);
@@ -152,6 +158,13 @@ static bool runSession(void) {
 
 int main(void) {
     if (init || !hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) return 0;
+    u64 pid=0;
+    if (svcGetProcessId(&pid,CUR_PROCESS_HANDLE) || !pid) return 0;
+    const uint64_t start=labNow();
+    while (!takeTicket(pid,labNow())) {
+        if (labNow()-start>=3000) return 0;
+        svcSleepThread(50000000);
+    }
     int fd=-1;
     for (unsigned i=1;i<=999;i++) {
         char path[100];

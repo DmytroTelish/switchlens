@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Test the launcher decisions and PM call parameters without launching processes.
+#define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "gate.h"
+#define STUDIO_SOUND_ROOT ""
 
 typedef uint64_t u64;
 typedef struct { uint64_t program_id; uint8_t storageID; } NcmProgramLocation;
@@ -49,7 +54,9 @@ uint32_t pmshellGetProcessId(u64 *pid,u64 program) {
 uint32_t pmshellLaunchProgram(uint32_t flags,const NcmProgramLocation *p,u64 *pid) {
     assert(opened && !flags && p->program_id==UINT64_C(0x4200000000534441));
     assert(!p->storageID && !stop);
-    *pid=192;
+    *pid=change==7 ? 0 : 192;
+    if (change==8) enabled=0;
+    if (change==9) stop=1;
     launches++;
     return launch_rc;
 }
@@ -79,7 +86,13 @@ static Trial readyTrial(void) {
     assert(t.ready && !launches && !queries);
     return t;
 }
+static void touch(const char *name) {
+    FILE *fp=fopen(name,"wb");
+    assert(fp && !fclose(fp));
+}
 int main(void) {
+    char dir[]="/tmp/studio-sound-XXXXXX";
+    assert(mkdtemp(dir) && !chdir(dir));
     Trial t=enter();
     pollTrial(&t,true,false);
     assert(!launches && !queries);
@@ -89,6 +102,10 @@ int main(void) {
     t=readyTrial();
     pollTrial(&t,true,false);
     assert(launches==1 && !opened && !t.rc);
+    assert(!access("activate.bin",F_OK));
+    assert(!takeTicket(191,now) && !takeTicket(192,now-1));
+    assert(!takeTicket(192,now+3000));
+    assert(takeTicket(192,now+2999) && !takeTicket(192,now+2999));
     pollTrial(&t,true,false);
     assert(launches==1);
 
@@ -116,7 +133,7 @@ int main(void) {
     t=readyTrial();
     launch_rc=0x525;
     pollTrial(&t,true,false);
-    assert(launches==1 && !opened && t.rc==launch_rc);
+    assert(launches==1 && !opened && t.rc==launch_rc && !takeTicket(192,now));
     pollTrial(&t,true,false);
     assert(launches==1);
     t=readyTrial();
@@ -132,5 +149,42 @@ int main(void) {
     assert(!launches && stops==1 && stop==1 && !opened);
     pollTrial(&t,false,true);
     assert(stops==1 && !opened);
-    puts("Launcher passed explicit consent, fresh status, PM errors, one launch and stop checks.");
+    for (unsigned i=7;i<=9;i++) {
+        t=readyTrial();
+        change=i;
+        pollTrial(&t,true,false);
+        assert(launches==1 && !opened && access("activate.bin",F_OK)!=0);
+    }
+    t=readyTrial();
+    touch("activate.tmp");
+    assert(!takeTicket(192,now));
+    pollTrial(&t,true,false);
+    assert(!launches && !access("activate.tmp",F_OK));
+    touch("activate.bin");
+    touch("stop.flag");
+    assert(!takeTicket(192,now));
+    lookup_rc=0x2001;
+    pollTrial(&t,false,true);
+    assert(!access("stop.flag",F_OK) && !access("activate.bin",F_OK));
+    lookup_rc=0;
+    pollTrial(&t,false,true);
+    assert(!access("stop.flag",F_OK) && !access("activate.tmp",F_OK));
+    lookup_rc=0x20f;
+    pollTrial(&t,false,true);
+    assert(access("stop.flag",F_OK) && access("activate.bin",F_OK) && access("activate.tmp",F_OK));
+    t=readyTrial();
+    pollTrial(&t,true,false);
+    assert(!access("activate.bin",F_OK));
+    touch("stop.flag");
+    assert(!takeTicket(192,now));
+    pollTrial(&t,false,true);
+    assert(!takeTicket(192,now));
+    t=readyTrial();
+    pollTrial(&t,true,false);
+    FILE *fp=fopen("activate.bin","ab");
+    assert(fp && fputc(1,fp)==1 && !fclose(fp));
+    assert(!takeTicket(192,now));
+    pollTrial(&t,false,true);
+    assert(!chdir("/") && !rmdir(dir));
+    puts("Launcher passed live status, PM errors, single-use process tickets and guarded stop/reset.");
 }

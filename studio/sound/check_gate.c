@@ -2,6 +2,9 @@
 #include "gate.h"
 #include <assert.h>
 int main(void) {
+    assert(!stopOnPower(0,0));
+    for (unsigned n=1;n<=7;n++) assert(stopOnPower(0,n));
+    assert(stopOnPower(1,0));
     Status s={.magic=STUDIO_MAGIC,.tick=1000,.mode=1,.policy=2,.match=1,.stream=1,
         .stage=Playing,.data=1,.protocol=32,.role=1,.dp=0x808a};
     assert(soundLive(&s,7999,1));

@@ -1,9 +1,9 @@
 # Studio Switch
 
-**0.2.8 service trial with the 0.2.6 control app.** Discovery starts as
+**0.2.9 service trial with the 0.2.6 control app.** Discovery starts as
 soon as the OS services are ready. A display connected before boot can
 leave the Switch in USB device mode. In that state it cannot identify the
-display. Unplug for three seconds, then reconnect at HOME. The service
+display. A manual sleep and wake can give the OS a chance to negotiate input power. The service
 never requests a USB role change. Hekate and the boot logo remain outside
 the service's control.
 
@@ -28,8 +28,28 @@ The first check runs as soon as required service calls return successfully.
 When a dependency is unavailable the service retries that step at 250 ms
 intervals, up to 80 attempts. The power listener is registered only once.
 Battery initialization gets four attempts, and a failure prevents use of
-input-powered video. Clock and wake queries are optional diagnostics.
+input-powered video. Clock and wake queries are optional. An unknown wake result disables the new boot recovery attempt.
 These retry limits do not set timeouts on synchronous system calls.
+
+## Connected boot and power
+
+On 0.2.7 an attached boot left the console in USB device mode. The console
+saw no USB host identity and the battery service reported unknown roles.
+The service cannot safely infer a display or a live supply from cached
+power offers. It never requests voltage, swaps roles or puts the OS to sleep.
+
+If discovery sees the idle device state before sleep, a wake with the
+observed value 1 opens one 20-second opportunity to identify the display
+as a USB host. This works even when TV was never active before sleep.
+It requires fresh identity, matching cable orientation, confirmed input
+power, automatic handheld policy, then normal stability and pin checks.
+If any check fails after qualifying the peer, unplug before retrying.
+
+When the OS changes an active link from output to input power without
+sleep, the service checks the same display, orientation, verified input
+contract and ready signal for 250 ms before adopting it. It sends no
+power or video command to cause that change. Interrupted negotiations
+can still require unplugging. Immediate charging remains experimental.
 
 ## Sleep and wake
 
@@ -37,6 +57,12 @@ The service records power transitions and attempts to retain a TV selection
 it already owns during one powered reconnect. It only resumes after the OS
 reports Awake. It leaves the lock screen, sleep settings and audio alone.
 The original 0.2.0 version froze on HOME. Keep that version disabled.
+
+On three runs a short Awake with raw value 10 preceded another transition
+about 4.46 seconds after Awake. In 0.2.9 the service waits up to another
+2.5 seconds after its usual 2.5-second delay on this value when resuming
+owned TV or pending device-mode discovery. A new transition cancels it.
+This defers link work. The OS can still wake the console on its own.
 
 If the system still reports our TV mode, the display is freshly identified,
 the connector orientation matches, power input is verified and the link
@@ -72,7 +98,7 @@ request. Only a person watching the panel can confirm a picture.
 
 ## Install and recovery
 
-Save your work. For this service-only update from 0.2.7, replace only
+Save your work. For the video service update from 0.2.8, replace only
 `atmosphere/contents/4200000000534450/exefs.nsp` from the verified
 `StudioSwitch.zip` in the direct TV wake workflow. Keep the installed
 control app, logs, boot flag and enable preference. Never run the AR
@@ -93,20 +119,17 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 
 ## Field test
 
-1. Boot unplugged, stay on HOME with a wireless controller and connect
-   the powered display. No startup countdown is required. Leave all
-   system settings unchanged. If still handheld after 15 seconds, skip
-   the sleep checks. If both screens remain black, unplug and stop.
-2. After the picture settles, tap POWER once and keep the cable attached.
-   Leave it alone for ten seconds. Wake manually only if still asleep.
-   Allow up to 15 seconds after waking for video. Unlock when prompted.
-3. If TV returns and is stable, hold HOME and choose Sleep Mode. Repeat
-   the same wake check with the cable still attached. Note whether a
-   handheld picture appeared briefly and whether the display lit up.
-   If TV fails to return, unplug and stop.
-4. Unplug, wait ten seconds and remount in Hekate. Preserve events.csv
-   and wake.csv together, plus their earlier files if present. The log
-   cannot see the picture or identify the button used.
+1. Start with no game open. Connect the powered display before launching
+   Atmosphère. Allow 15 seconds at HOME. If both screens stay dark, unplug
+   and stop. If the handheld screen works, continue even if TV is off.
+2. Tap POWER. Keep the cable connected for ten seconds. If still asleep,
+   wake manually. Allow 15 seconds for TV. If still handheld, unplug for
+   three seconds, reconnect at HOME, then repeat once. Stop if unstable.
+3. With stable TV, try HOME → Sleep Mode and wake once more. Note whether
+   the console woke on its own. The service cannot see the actual picture.
+4. For optional game playback see [Studio Sound](sound/README.md). After
+   the test unplug, wait ten seconds and remount in Hekate. Keep both CSVs
+   and any earlier generations together.
 
 ## Wake trace
 
@@ -116,7 +139,7 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_028` at service entry, `services` when initialization finishes
+Look for `boot_029` at service entry, `services` when initialization finishes
 and `first_port` on the first port reading. Use the tick differences to
 measure setup time. The first USB match can arrive on a later poll.
 Within a boot sort by generation and then system ticks
@@ -128,12 +151,17 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_028 | reserved | reserved | reserved | reserved |
+| boot_029 | reserved | reserved | reserved | reserved |
 | services | startup step (10 ready) | retries | clock init result | wake service init result |
 | first_port | enabled | controller status | DP status | USB match |
 | power_words | reported PDO | reported RDO | controller status | DP status |
 | sink_psm | battery service USB role | charger type | voltage limit in mV | input limit in mA |
-| sink_offer | cached offer count | first 5 V offer | data role swap flag | reserved |
+| sink_offer | cached offer count | first 5 V offer | dual-role data | dual-role power |
+| sink_words | chip PDO | chip RDO | indexed cached offer | offer position or zero |
+| host_words | chip PDO | chip RDO | OS PDO | OS RDO |
+| sink_wake | observed wake value 1 | pending retry | port status | USB match |
+| live_input | prior power role | new role | voltage limit, mV | current limit, mA |
+| settle_start, settle_cancel, settle_end | raw wake value | planned or elapsed delay in ms | enabled at end | reserved |
 | replug | prior state | new state | controller status | USB match |
 | psc | state | raw flags | receive through acknowledgment in ms | reserved |
 | ac_wake | 0 off, 1 on, 2 unknown | reserved | reserved | reserved |
@@ -153,8 +181,8 @@ evidence.
 For `replug`, 0 has no baseline, 1 is timing an empty port, 2 confirms
 it, 3 is waiting for host or identity and 4 has matched the display.
 The service consumes the baseline at the first attempt. It collects up
-to six sink diagnostics per boot on the five-second health timer. An offer
-read requires independent confirmation of USB PD input. A cached offer
+to six sink diagnostics per boot on the five-second health timer. The diagnostic
+reads are bracketed by matching port observations, even when the OS role is unknown. A cached offer
 cannot prove partner identity or establish that a role change would work.
 
 For a retained powered link, refresh phases are 0 inactive, 1 checking TV,
@@ -172,7 +200,7 @@ The extra service accesses read the standard steady clock and
 [the last wake result](https://switchbrew.org/wiki/OMM_services#spsm).
 The historical [command layout](https://github.com/reswitched/SwIPC/blob/2a39037055f9c9b4ac7052c04e83430f8bf498df/ipcdefs/auto.id#L7584-L7590)
 suggests a single word. Its meaning on this firmware is unverified. The
-service never acts on it. Compare matching clock sources only. 4294967295
+service uses the observations above only for timing and eligibility. Compare matching clock sources only. 4294967295
 marks an unknown gap. The interval includes the 2.5-second settle delay
 and is only a bracket around sleep. It is independent of the power direction
 samples, which are taken while awake.

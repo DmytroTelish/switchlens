@@ -9,9 +9,9 @@
 #include <unistd.h>
 #endif
 #include "gate.h"
+#include "ticket.h"
 
 #define SOUND_TITLE UINT64_C(0x4200000000534441)
-#define SOUND_STOP "sdmc:/switch/StudioSound/stop.flag"
 // Atmosphere pm::ResultProcessNotFound, module 15 description 1.
 enum { WorkerAbsent=0x20f };
 
@@ -48,7 +48,7 @@ static void observe(Trial *t) {
     Status s;
     t->ready=false;
     int enabled=currentEnabled();
-    if (!readStatus(&s) || !soundLive(&s,nowMs(),enabled) || stopState()!=0 ||
+    if (!readStatus(&s) || !soundLive(&s,nowMs(),enabled) || stopState()!=0 || !ticketClear() ||
         (t->tracking && s.tick<t->last)) {
         t->tracking=false;
         return;
@@ -59,6 +59,10 @@ static void observe(Trial *t) {
     t->tracking=true;
     t->last=s.tick;
     t->ready=s.tick>t->first && s.tick>=t->entered && !t->attempted;
+}
+
+static bool clearStale(const char *path) {
+    return !unlink(path) || errno==ENOENT;
 }
 
 static void pollTrial(Trial *t,bool start,bool stop) {
@@ -74,8 +78,13 @@ static void pollTrial(Trial *t,bool start,bool stop) {
     if (t->rc && R_VALUE(t->rc)!=WorkerAbsent) {
         t->message="Could not check the Studio Sound worker.";
     } else if (stop) {
-        if (t->rc) t->message="No Studio Sound trial is running.";
-        else {
+        if (t->rc) {
+            // Only a proven absent worker permits clearing a stale stop.
+            bool ok=clearStale(SOUND_TICKET) && clearStale(SOUND_PENDING) &&
+                    clearStale(SOUND_STOP) && ticketClear();
+            t->message=ok ? "Worker absent. Trial flags reset." : "Could not clear trial flags.";
+            t->rc=0;
+        } else {
             int flag=stopState();
             bool ok=flag==1 || (flag==0 && createStop());
             t->message=ok ? "Stop requested. Let the worker finish." : "Could not request a stop.";
@@ -90,12 +99,17 @@ static void pollTrial(Trial *t,bool start,bool stop) {
             t->message="Display status changed. No trial launched.";
             t->rc=0;
         } else {
-            t->attempted=true;
-            t->ready=false;
             const NcmProgramLocation location={.program_id=SOUND_TITLE,.storageID=NcmStorageId_None};
             t->rc=pmshellLaunchProgram(0,&location,&pid);
-            t->message=t->rc ? "Launch failed. Exit and report this code." :
-                               "Launched. Press + now and resume your saved game.";
+            if (t->rc) t->message="Launch failed. Exit and report this code.";
+            else {
+                observe(t);
+                t->message=t->ready && issueTicket(pid,nowMs()) ?
+                    "Launched. Press + now and resume your saved game." :
+                    "Trial not activated. Wait for exit, then press Y to reset.";
+            }
+            t->attempted=true;
+            t->ready=false;
         }
     }
     pmshellExit();
@@ -124,10 +138,10 @@ int main(void) {
             puts("  Avoid sleep and unplugging until the test has finished.\n");
             if (!t.attempted)
                 puts(t.ready ? "  READY    X  Start one trial" :
-                               "  Waiting for two live Studio Display updates and no stop flag.");
+                               "  Waiting for two live Studio Display updates and clear flags.");
             if (t.message) printf("\n  %s\n",t.message);
             if (t.rc) printf("  Result %08X\n",(unsigned)t.rc);
-            puts("\n  Y  Request stop                         +  Exit launcher");
+            puts("\n  Y  Stop trial or reset flags when idle      +  Exit launcher");
             consoleUpdate(NULL);
             next=now+500;
         }

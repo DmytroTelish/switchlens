@@ -21,5 +21,11 @@ static bool fresh(Port *p) {
     if (!readFresh(&check)) return false;
     *p=check.port;
     if (engine.link.retain_tv) return resumeValid(&engine,&check,nowMs());
-    return !check.policy && !p->mode;
+    return !check.policy && !p->mode && (engine.link.attempted || !(p->status&0x78));
+}
+static bool freshTV(void) {
+    Port p={0};
+    return in.enabled && fresh(&p) && linkAttached(&engine.link,&p) &&
+        engine.link.ready_seen && engine.link.pin==4 &&
+        knownSignal(&p) && !(p.status&0x2070);
 }

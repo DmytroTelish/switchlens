@@ -24,7 +24,7 @@ int main(void) {
     PadState pad;
     padInitializeAny(&pad);
     consoleInit(NULL);
-    const char *hint="Start unplugged. Connect the display when the service is ready.";
+    const char *hint="Connect the Studio Display before boot or at any time after startup.";
     Status s={0};
     uint64_t next=0;
     while (appletMainLoop()) {
@@ -42,7 +42,7 @@ int main(void) {
             }
             fetch(&s);
             bool live=s.magic==STUDIO_MAGIC && s.tick<=now && now-s.tick<15000;
-            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SWITCH                                      POWERED TV    0.2.2\x1b[0m\n\n");
+            printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SWITCH                                      POWERED TV    0.2.6\x1b[0m\n\n");
             printf("  Automatic switching     %s\n",en?"ON":"OFF");
             printf("  Audio                   System only, no audio client\n\n");
             if (live) {
@@ -58,7 +58,7 @@ int main(void) {
                        (unsigned)(s.elapsed/60000%60),(unsigned)(s.elapsed/1000%60));
                 printf("\n  %s\n",s.message);
                 printf("  Start %08X    USB %08X    Policy %08X\n",s.init_rc,s.usb_rc,s.policy_rc);
-            } else printf("  No live status. After 30s check boot flag and SD access.\n");
+            } else printf("  Waiting for service status. If this persists, check the boot flag and SD.\n");
             printf("\n\x1b[33m  %s\x1b[0m\n\n",hint);
             printf("  A  %s automatic switching            +  Exit\n",en?"Disable":"Enable");
             consoleUpdate(NULL);

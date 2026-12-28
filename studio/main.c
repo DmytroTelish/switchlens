@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include "shared.h"
 #include "power.h"
+#include "startup.h"
 #include "contract.h"
 
 u32 __nx_applet_type=AppletType_None;
@@ -88,26 +89,36 @@ static void powerEvents(void *arg) {
     }
 }
 
-static Result initialize(void) {
-    if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) return Skipped;
-    Result rc=pscmInitialize();
-    if (rc) return rc;
-    rc=pscmGetPmModule(&psc,(PscPmModuleId)126,NULL,0,true);
+static Result startListener(void) {
+    Result rc=pscmGetPmModule(&psc,(PscPmModuleId)126,NULL,0,true);
     if (rc) return rc;
     rc=threadCreate(&listener,powerEvents,NULL,NULL,0x4000,28,-2);
-    if (!rc) rc=threadStart(&listener);
-    if (rc) { pscPmModuleFinalize(&psc); pscPmModuleClose(&psc); return rc; }
-    if ((rc=smGetService(&omm,"omm"))) return rc;
-    if ((rc=smGetService(&pm,"usb:pm"))) return rc;
-    if ((rc=usbHsInitialize())) return rc;
-    if ((rc=i2cInitialize())) return rc;
-    if ((rc=i2cOpenSession(&chip,I2cDevice_Bm92t30mwv))) return rc;
-    battery_init=psmInitialize();
-    if (!suspended()) time_rc=timeInitialize();
-    if (!suspended()) wake_rc=spsmInitialize();
-    recordWakeEvent("boot_025",0,time_rc,wake_rc,0,0);
-    in.preference=LeaveSystem;
-    return 0;
+    if (!rc) {
+        rc=threadStart(&listener);
+        if (rc) threadClose(&listener);
+    }
+    if (rc) {
+        pscPmModuleFinalize(&psc);
+        eventClose(&psc.event);
+        pscPmModuleClose(&psc);
+    }
+    return rc;
+}
+
+static Result openPart(BootPart part) {
+    switch (part) {
+        case BootPsc:      return pscmInitialize();
+        case BootListener: return startListener();
+        case BootMode:     return smGetService(&omm,"omm");
+        case BootUsbPower: return smGetService(&pm,"usb:pm");
+        case BootUsbHost:  return usbHsInitialize();
+        case BootI2c:      return i2cInitialize();
+        case BootChip:     return i2cOpenSession(&chip,I2cDevice_Bm92t30mwv);
+        case BootBattery:  return battery_init=psmInitialize();
+        case BootClock:    return time_rc=timeInitialize();
+        case BootWake:     return wake_rc=spsmInitialize();
+        default:           return Skipped;
+    }
 }
 
 static Result mode(Port *p,uint8_t *policy) {
@@ -234,9 +245,7 @@ uint32_t studioPolicy(uint8_t value) {
     if (suspended()) return Skipped;
     Port p={0};
     if (value==2) {
-        if (!in.enabled || !fresh(&p) || !linkAttached(&engine.link,&p) ||
-            !engine.link.ready_seen || engine.link.pin!=4 ||
-            (p.dp&0x8080)!=0x8080 || (p.status&0x2070)) return Skipped;
+        if (!freshTV()) return Skipped;
     } else {
         uint8_t before=255;
         if (value!=0 || !engine.owned || mode(&p,&before) || before!=2 || p.cradle)
@@ -362,27 +371,39 @@ int main(void) {
     status.battery_rc=status.audio_info_rc=in.audio_rc=in.usb.rc=in.port.rc=in.policy_rc=Skipped;
     engine.tv_rc=engine.restore_rc=engine.audio_set_rc=last_io=Skipped;
     if (startup) { for (;;) delay(60000); } // No mounted SD to report through.
-    delay(15000);
-    status.init_rc=initialize();
-    if (status.init_rc) {
-        for (;;) { publish(false); delay(5000); }
-    }
+    if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) status.init_rc=Skipped;
+    BootState boot={0};
+    in.preference=LeaveSystem;
+    recordWakeEvent("boot_026",status.init_rc,0,0,0,0);
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
     bool resumed=false;
     while (true) {
         if (suspended()) {
-            in.sleeping=true;
-            step(&engine,&in,nowMs());
             while (atomic_load(&quiet)) delay(100);
             current_generation=atomic_load(&generation);
             collectWake(&in.woke,&sleep_requested);
+            if (discoveryAwake(&engine,in.woke,nowMs())) continue;
+            in.sleeping=true;
+            step(&engine,&in,nowMs());
             delay(2500);
             if (suspended()) continue;
             resumed=true;
             in.sleeping=false;
             next_config=next_health=next_publish=next_event=0;
             continue;
+        }
+        if (status.init_rc) {
+            publish(false);
+            flushTrace();
+            delay(5000);
+            continue;
+        }
+        if (boot.next!=BootReady) {
+            status.init_rc=startServices(&boot,openPart,suspended,delay);
+            if (status.init_rc || boot.next==BootReady)
+                recordWakeEvent("services",status.init_rc,boot.next,boot.retries,time_rc,wake_rc);
+            if (status.init_rc || suspended() || boot.next!=BootReady) continue;
         }
         uint64_t ms=nowMs();
         if (ms>=next_config) {
@@ -401,6 +422,8 @@ int main(void) {
             next_health=ms+5000;
         }
         if (suspended()) continue;
+        if (!engine.observed)
+            recordWakeEvent("first_port",in.port.rc,in.enabled,in.port.status,in.port.dp,displayMatch(&in));
         recordPort(resumed);
         Stage from=engine.stage;
         step(&engine,&in,nowMs());

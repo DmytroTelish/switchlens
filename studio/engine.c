@@ -121,8 +121,23 @@ bool resumeValid(const Engine *e,const Input *in,uint64_t ms) {
         poweredTV(e,in) && same(e,in);
 }
 
-static bool knownSignal(const Port *p) {
+bool knownSignal(const Port *p) {
     return p->dp==0x808a || p->dp==0x818a;
+}
+
+// A lone Awake can arrive during initial discovery. Discard any elapsed
+// stability time without clearing an existing unplug requirement.
+bool discoveryAwake(Engine *e,bool woke,uint64_t ms) {
+    if (woke || e->sleeping || e->stage!=WatchingPort || e->wake_until ||
+        e->link.attempted || e->owned) return false;
+    LinkPhase phase=e->link.phase==NeedUnplug ? NeedUnplug : WaitHost;
+    e->link=(LinkTest){.phase=phase,.last_tick=ms};
+    e->usb_seen=false;
+    return true;
+}
+
+static bool invalidReady(const LinkTest *t,const Port *p) {
+    return t->phase==Watching && (p->dp&0x8080)==0x8080 && !knownSignal(p);
 }
 
 // On 0.2.4 HPD stayed asserted after sleep while both screens were dark.
@@ -187,7 +202,7 @@ static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
         return;
     }
     if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p)) ||
-        (t->phase==Watching && (p->dp&0x8080)==0x8080 && !knownSignal(p))) {
+        invalidReady(t,p)) {
         release(e,in,ms,"TV resume interrupted");
         return;
     }
@@ -206,6 +221,14 @@ static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
 
 void step(Engine *e,const Input *in,uint64_t ms) {
     const Port *p=&in->port;
+    // Only the initial observation can start discovery without first
+    // seeing an empty port. A later disable, sleep or failed handshake
+    // must never be mistaken for startup, even if the tick was zero.
+    if (!e->observed) {
+        e->observed=true;
+        if (in->enabled && !in->sleeping)
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
+    }
     if (in->sleeping) {
         if (!e->sleeping) {
             e->was_playing=e->stage==Playing && e->owned && in->enabled && !e->lost;
@@ -218,7 +241,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     if (e->link.attempted && !actionFresh(e->last,ms)) e->link.interrupted=true;
     e->last=ms;
     if (!in->policy_rc) observePolicy(e,in->policy,p->cradle);
-    if (e->stage!=Playing || !same(e,in) || (p->dp&0x8080)!=0x8080 ||
+    if (e->stage!=Playing || !same(e,in) || !knownSignal(p) ||
         in->policy_rc || !e->owned) e->trend=(Trend){0};
     if (e->sleeping) {
         e->sleeping=false;
@@ -257,7 +280,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         // reuse pre-sleep discovery, USB device ID or capabilities.
         bool matching=eligible && !p->mode && !p->cradle && !p->rc &&
             p->allow_input_power && p->power.power==1 && p->power.current &&
-            (p->status&0x800)==e->wake_side && !(p->status&8) && !linkGuard(p);
+            (p->status&0x800)==e->wake_side && !(p->status&0x78) && !linkGuard(p);
         if (ms>=e->wake_until || !in->enabled || detached ||
             (!in->policy_rc && (p->cradle || (in->policy && !e->owned))) ||
             (!p->rc && ((p->status&3) || (p->status&0x80 && (p->status&0x800)!=e->wake_side))) ||
@@ -286,11 +309,15 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             linkStep(&e->link,p,ms,false,false);
             return;
         }
-        if (!eligible || (e->usb_seen && in->usb.id!=e->usb_id)) {
+        if (!eligible || (p->status&0x78) || (e->usb_seen && in->usb.id!=e->usb_id)) {
             e->usb_seen=false;
             e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
             return;
         }
+        // Start a new stability interval if a slow first poll opened a
+        // gap before arming. Never carry time across a missing sample.
+        if (e->link.phase==WaitHost && !actionFresh(e->link.last_tick,ms))
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
         e->usb_id=in->usb.id;
         e->usb_seen=true;
         e->link.require_c=true;
@@ -316,9 +343,9 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             stage(e,WaitReplug,ms,"Connection changed");
             break;
         }
-        linkStep(&e->link,p,ms,false,!eligible);
+        linkStep(&e->link,p,ms,false,!eligible || invalidReady(&e->link,p));
         if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);
-        else if (e->link.ready_seen && e->link.phase==Stopping && eligible) {
+        else if (e->link.ready_seen && e->link.phase==Stopping && eligible && knownSignal(p)) {
             e->tv_rc=studioPolicy(2);
             e->owned=e->tv_rc!=Skipped; // A transport error may follow a successful write.
             if (e->tv_rc) release(e,in,ms,"TV request failed");
@@ -336,7 +363,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             release(e,in,ms,!in->enabled?"Disabled":"Connection changed");
             break;
         }
-        if (!same(e,in) || (p->dp&0x8080)!=0x8080 || in->policy_rc) {
+        if (!same(e,in) || !knownSignal(p) || in->policy_rc) {
             if (!e->lost) e->lost=ms;
             if (!same(e,in)) e->link.interrupted=true;
             if (ms-e->lost>=1000) release(e,in,ms,"Lost display signal");

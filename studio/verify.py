@@ -37,6 +37,8 @@ if len(sys.argv)>1:
     assert app[off:off+4]==b"ASET"
     nacp=struct.unpack_from("<Q",app,off+24)[0]+off
     assert app[nacp:nacp+14]==b"Studio Switch\0"
+    assert app[nacp+0x3060:nacp+0x3070].rstrip(b"\0")==b"0.2.6"
+    assert b"before boot" in app and b"Start unplugged" not in app
     raw=(root/MODULE/"exefs.nsp").read_bytes()
     magic,n,sz,_=struct.unpack_from("<4s3I",raw)
     assert magic==b"PFS0" and n==2

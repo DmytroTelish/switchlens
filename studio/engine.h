@@ -35,7 +35,7 @@ typedef struct {
     uint16_t wake_side;
     Restart restart;
     bool was_playing;
-    bool owned, tried_audio, sleeping, usb_seen;
+    bool observed, owned, tried_audio, sleeping, usb_seen;
     uint8_t previous_audio, requested_audio;
     const char *reason;
 } Engine;
@@ -45,6 +45,8 @@ static inline bool actionFresh(uint64_t then,uint64_t now) {
 }
 void observePolicy(Engine *e,uint8_t policy,bool cradle);
 bool displayMatch(const Input *in);
+bool discoveryAwake(Engine *e,bool woke,uint64_t ms);
+bool knownSignal(const Port *p);
 bool resumeValid(const Engine *e,const Input *in,uint64_t ms);
 bool restartValid(const Engine *e,const Input *in,uint64_t ms);
 uint32_t studioRestart(void);

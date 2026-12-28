@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "engine.h"
 #include "power.h"
+#include "startup.h"
 #include "shared.h"
 #include <assert.h>
 
@@ -69,8 +70,81 @@ static void detach(void) {
     in.port=(Port){0}; in.usb=(UsbMatch){0};
     advance(4500);
 }
+static void connectedBoot(void) {
+    for (int powered=0;powered<=1;powered++) {
+        reset(); plug(); in.preference=LeaveSystem;
+        if (powered) {
+            tick=24600;
+            in.port.status=0x4e80; in.port.allow_input_power=true;
+            in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+        }
+        advance(2000);
+        assert(!c.link_calls && !c.tv_requests);
+        advance(1200);
+        assert(c.tv_requests==1 && c.dp_commands==3 && !c.restarts);
+        in.port.mode=1; advance(5000);
+        assert(c.active && e.owned && c.tv_requests==1 && !c.route_changes);
+        detach(); assert(!in.policy && !e.owned && c.restores==1 && !c.exits);
+    }
+    // Services and the USB identity can arrive at different times.
+    reset(); tick=9000; plug(); in.usb.devices=0;
+    advance(2600); in.usb.devices=1; in.policy_rc=1;
+    advance(2600); in.policy_rc=0; advance(1950); in.usb.id++;
+    advance(1900); assert(!c.link_calls); advance(1400);
+    assert(c.tv_requests==1 && c.dp_commands==3);
+
+    for (int k=0;k<16;k++) {
+        reset(); plug(); tick=20000;
+        switch(k) {
+            case 0: in.usb.vendor++; break;
+            case 1: in.usb.product++; break;
+            case 2: in.usb.devices=2; break;
+            case 3: in.usb.rc=1; break;
+            case 4: in.port.mode=1; break;
+            case 5: in.policy=2; break;
+            case 6: in.port.cradle=1; break;
+            case 7: in.port.status|=1; break;
+            case 8: in.port.status|=0x2000; break;
+            case 9: in.port.data=2; break;
+            case 10: in.port.dp=0x808a; break;
+            case 11: in.port.power.power=1; break;
+            case 12: in.port.rc=1; break;
+            case 13: in.enabled=false; advance(1000); in.enabled=true; break;
+            case 14: in.port.status|=0x10; break;
+            case 15: in.port.status|=8; break;
+        }
+        advance(18000);
+        assert(!c.link_calls && !c.tv_requests && !c.restores && !c.restarts);
+    }
+    reset(); plug(); reject=1; advance(15000); reject=0; advance(12000);
+    assert(c.dp_commands==1 && !c.tv_requests && !c.restarts);
+    detach(); plug(); game();
+    // A busy boot can delay a sample. Count only fresh observations.
+    reset(); plug(); advance(1650); tick+=900; advance(1900);
+    assert(!c.link_calls); advance(1600); assert(c.tv_requests==1);
+    reset(); plug(); advance(2050); tick+=501; advance(50);
+    assert(!c.link_calls);
+    reset(); plug(); advance(1200); in.sleeping=true; advance(3500);
+    in.sleeping=false; in.woke=true; advance(7000); assert(!c.link_calls);
+    // All bits set used to pass the HPD mask and trigger a TV request.
+    reset(); plug(); reject=8; advance(5000);
+    assert(!c.tv_requests && !c.restores && !e.owned && e.stage==WaitReplug);
+    reset(); plug(); advance(3200); in.port.mode=1; advance(500);
+    assert(c.active); in.port.dp=0xffff; advance(2000);
+    assert(!c.active && c.restores==1 && !e.owned);
+    for (unsigned ms=200;ms<=2050;ms+=1850) {
+        reset(); plug(); advance(ms);
+        assert(!discoveryAwake(&e,true,tick)); // actual sleep
+        assert(discoveryAwake(&e,false,tick));
+        advance(2000); assert(!c.link_calls);
+        advance(100); assert(e.stage==Handshaking && !discoveryAwake(&e,false,tick));
+        advance(1250); assert(c.tv_requests==1);
+    }
+    reset(); plug(); in.enabled=false; advance(500);
+    assert(discoveryAwake(&e,false,tick));
+    in.enabled=true; advance(5500); assert(!c.link_calls);
+}
 static void identity(void) {
-    reset(); plug(); advance(12000); assert(!c.dp_commands);
     for(int i=0;i<11;i++) {
         fresh();
         switch(i) {
@@ -170,13 +244,14 @@ static void poweredWake(void) {
     wakeSource();advance(3500);assert(c.tv_requests==2);
     in.port.mode=1;advance(1500);assert(c.active && in.policy==2);
     detach();assert(!in.policy && c.restores==2);
-    for (unsigned k=0;k<3;k++) {
+    for (unsigned k=0;k<4;k++) {
         wakeSource();
         for (unsigned j=0;j<80 && e.link.phase!=Armed;j++) advance(50);
         assert(e.link.phase==Armed && e.wake_until);
         if (k==0) in.port.power=(PowerState){1,1,5000,1500,0x36019096,0x10025896};
         if (k==1) tick+=600;
         if (k==2) in.port.status|=8;
+        if (k==3) in.port.status|=0x10;
         advance(50);
         assert(e.stage==WaitReplug && !e.wake_until);
         plug(); advance(30000);
@@ -403,6 +478,51 @@ static uint32_t sendAck(unsigned value) {
     return ++acks<3 || reject;
 }
 static void pauseEvent(unsigned ms) { assert(ms>0); ++pauses; }
+static unsigned starts[BootReady],problem,pause_after,until,waits;
+static bool blocked;
+static uint32_t openPart(BootPart p) {
+    assert(!blocked && p<BootReady);
+    ++starts[p];
+    if (p==pause_after) blocked=true;
+    return p==problem && starts[p]<=until ? 99 : 0;
+}
+static void pauseBoot(unsigned ms) { assert(ms>0); ++waits; }
+static bool paused(void) { return blocked; }
+static void startupTests(void) {
+    for (unsigned i=0;i<=BootReady;++i) {
+        BootState state={0};
+        memset(starts,0,sizeof(starts)); problem=i; until=2; waits=0;
+        pause_after=BootReady; blocked=false;
+        uint32_t rc=startServices(&state,openPart,paused,pauseBoot);
+        if (i==BootListener) {
+            assert(rc==99 && starts[i]==1 && !starts[BootMode] && !waits);
+            continue;
+        }
+        assert(!rc && state.next==BootReady);
+        assert(waits==(i<BootClock?2u:0u));
+        for (unsigned k=0;k<BootReady;++k)
+            assert(starts[k]==(k==i && i<BootClock ? 3u : 1u));
+    }
+    for (unsigned i=BootListener;i<BootReady;++i) {
+        BootState state={0};
+        memset(starts,0,sizeof(starts)); problem=BootReady; waits=0;
+        pause_after=i; blocked=false;
+        assert(!startServices(&state,openPart,paused,pauseBoot));
+        assert(blocked && state.next==i+1 && !waits);
+        blocked=false;
+        assert(!startServices(&state,openPart,paused,pauseBoot));
+        for (unsigned k=0;k<BootReady;++k) assert(starts[k]==1);
+    }
+    BootState s={0};
+    pause_after=BootReady; problem=BootUsbHost; until=1000; waits=0;
+    memset(starts,0,sizeof(starts));
+    assert(startServices(&s,openPart,paused,pauseBoot)==99);
+    assert(s.next==BootUsbHost && !starts[BootChip] && waits>0 && waits<1000);
+    s=(BootState){0}; problem=BootBattery; waits=0;
+    memset(starts,0,sizeof(starts));
+    assert(!startServices(&s,openPart,paused,pauseBoot));
+    assert(s.next==BootReady && waits>0 && waits<1000);
+}
 static void powerEvents(void) {
     // A second PSC cycle completes during the first settle delay. Its
     // ReadySleep bit may already have been consumed by the first iteration.
@@ -576,6 +696,14 @@ static void adapter(void) {
     }
     quiet=false;fresh();advance(2050);observed=in;assert(sampleFresh(&p));
     observed.port.mode=1;observed.policy=2;assert(!sampleFresh(&p));
+    reset(); plug(); advance(3000);
+    assert(e.stage==SwitchingTV && e.link.ready_seen);
+    observed=in; observed.policy=0;
+    assert(freshTV());
+    observed.port.dp=0x818a; assert(freshTV());
+    observed.port.dp=0xffff; assert(!freshTV());
+    observed.port.dp=0x8080; assert(!freshTV());
+    observed.port.dp=0x808a; observed.usb.id++; assert(!freshTV());
 }
 
 int main(void) {
@@ -587,7 +715,7 @@ int main(void) {
     s.power_rc=1; assert(!reportsCharging(&s));
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
-    powerEvents();
-    identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); restartFailures(); adapter();
-    puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, guarded restart, audio and power tests.");
+    startupTests(); powerEvents();
+    connectedBoot(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); restartFailures(); adapter();
+    puts("Passed startup, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, guarded restart, audio and power tests.");
 }

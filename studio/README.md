@@ -1,10 +1,31 @@
 # Studio Switch
 
-**0.2.5 is a supervised direct-wake experiment.** The control app is
-unchanged at 0.2.2. The test service records sleep transitions and attempts
-to retain a TV selection it already owns during one powered reconnect.
-It never selects TV while asleep. It only responds after the system reports
-Awake. It leaves the lock screen, sleep settings, audio and power roles alone.
+**0.2.6 supports starting Atmosphère with the Studio Display attached.**
+Connect it before, during or after startup. The boot service starts checking
+its dependencies immediately. No countdown or initial unplug is required.
+Video switching begins in the running OS. Hekate and the boot logo remain
+outside the service's control.
+
+The service still requires automatic switching enabled, automatic policy,
+handheld mode, no dock, one matching USB device, an idle DisplayPort link
+and stable host and power readings for two seconds. It negotiates pin C
+and checks the ready signal before requesting TV. It accepts the observed
+5 V source or a verified input contract. It never forces the power role.
+An already active, unowned link is left alone. If the first connection
+fails or you disable and re-enable switching, disconnect and reconnect.
+
+The first check runs as soon as required service calls return successfully.
+When a dependency is unavailable the service retries that step at 250 ms
+intervals, up to 80 attempts. The power listener is registered only once.
+Battery initialization gets four attempts, and a failure prevents use of
+input-powered video. Clock and wake queries are optional diagnostics.
+These retry limits do not set timeouts on synchronous system calls.
+
+## Sleep and wake
+
+The service records power transitions and attempts to retain a TV selection
+it already owns during one powered reconnect. It only resumes after the OS
+reports Awake. It leaves the lock screen, sleep settings and audio alone.
 The original 0.2.0 version froze on HOME. Keep that version disabled.
 
 If the system still reports our TV mode, the display is freshly identified,
@@ -38,7 +59,7 @@ Save your work. Use only `StudioSwitch.zip` from the direct TV wake workflow.
 The four files go at the SD root with their paths preserved. Never run the
 AR service, another TV override or Studio Link/Picture at the same time.
 This service does not emulate controllers. Use detached Joy-Cons or a wireless
-controller. Boot unplugged and allow 30 seconds before connecting.
+controller. Leave the display connected during startup if you like.
 After a failed attempt, disconnect for at least three seconds before retrying.
 
 - To disable automatic switching, open Studio Switch and press A. Recheck
@@ -53,13 +74,15 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 
 ## Field test
 
-1. Start on HOME without a game. Use a wireless controller. To isolate the
-   power transition, you can temporarily turn off **System Settings →
+1. Connect the powered display before launching Atmosphère. Stay on HOME
+   with a wireless controller. Check that the picture arrives on its own.
+   If both screens stay dark, unplug and stop. For the optional sleep
+   checks you can temporarily turn off **System Settings →
    Sleep Mode → Wake When AC Adapter Is Disconnected**. This affects other
    chargers too. [Nintendo](https://www.nintendo.com/en-gb/Support/Troubleshooting/How-to-Change-the-Sleep-Mode-Settings-on-Nintendo-Switch-1496818.html)
    documents wake on both connection and disconnection. The service only
-   reads this setting. Connect the display and wait for a stable picture.
-2. Tap POWER once. Leave the cable attached and wait at least 30 seconds
+   reads this setting. Wait for a stable picture.
+2. Tap POWER once. Leave the cable attached and wait about ten seconds
    without touching the console or controller. If both screens are still
    off, wake the console with POWER. Allow 15 seconds for video to return.
    The lock screen is expected. If the display stays dark, unplug and stop.
@@ -79,8 +102,10 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_025` for this build. Prior logs can include `boot_023`
-and `boot_024`. Within a boot sort by generation and then system ticks
+Look for `boot_026` at service entry, `services` when initialization finishes
+and `first_port` on the first port reading. Use the tick differences to
+measure setup time. The first USB match can arrive on a later poll.
+Within a boot sort by generation and then system ticks
 in milliseconds. Event-specific integer fields a to d are
 decimal. The result field rc is hexadecimal. Ignore payloads of failed
 queries. Zero is success, 7FFFFFFF is a skipped request. The notifications
@@ -89,7 +114,9 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_025 | clock init result | wake service init result | reserved | reserved |
+| boot_026 | reserved | reserved | reserved | reserved |
+| services | startup step (10 ready) | retries | clock init result | wake service init result |
+| first_port | enabled | controller status | DP status | USB match |
 | psc | state | raw flags | receive through acknowledgment in ms | reserved |
 | ac_wake | 0 off, 1 on, 2 unknown | reserved | reserved | reserved |
 | awake_gap | steady seconds between awake samples | tick gap in ms | same clock source | reserved |
@@ -123,8 +150,9 @@ and is only a bracket around sleep. It is independent of the power direction
 samples, which are taken while awake.
 
 TV policy is 2 and automatic is 0. Mode 1 is TV and mode 0 is handheld.
-Power 1 means receiving and 2 means supplying. The display-ready mask is
-0x8080. Compare readbacks with the service requests and the chronological
+Power 1 means receiving and 2 means supplying. The service accepts only
+the observed ready signals 0x808A and 0x818A, including on the final check
+before requesting TV. Compare readbacks with the service requests and the chronological
 events.csv samples. The two clocks cannot prove the exact time spent in
 deep sleep. No clock IDs or audio samples are logged.
 

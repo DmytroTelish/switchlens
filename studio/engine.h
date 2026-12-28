@@ -43,6 +43,7 @@ static inline bool actionFresh(uint64_t then,uint64_t now) {
 }
 void observePolicy(Engine *e,uint8_t policy,bool cradle);
 bool displayMatch(const Input *in);
+bool resumeValid(const Engine *e,const Input *in,uint64_t ms);
 uint32_t studioPolicy(uint8_t value);
 uint32_t studioRoute(uint8_t target);
 void step(Engine *e,const Input *in,uint64_t ms);

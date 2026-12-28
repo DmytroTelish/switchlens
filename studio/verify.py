@@ -16,7 +16,11 @@ assert "audctl" not in config["service_access"], "video isolation must exclude a
 assert "audctl" not in Path(__file__).with_name("main.c").read_text()
 assert "HidNpadButton_X" not in Path(__file__).with_name("controller.c").read_text()
 assert set(config["service_access"])=={"sm:","set:sys","fsp-srv","omm","usb:pm","usb:hs",
-                                       "i2c","psm","psc:m"}
+                                       "i2c","psm","psc:m","time:u","spsm"}
+code="".join((Path(__file__).with_name(f)).read_text() for f in ("main.c","wake_log.h"))
+assert "serviceDispatchOut(spsmGetServiceSession(),2,raw)" in code
+assert code.count("spsmGetServiceSession()")==1
+assert all(bad not in code for bad in ("setsysSet", "spsmShutdown", "spsmPutErrorState", "timeSet", "psmSet"))
 assert not config["service_host"]
 assert not config["kernel_capabilities"][-1]["value"]["allow_debug"]
 assert config["filesystem_access"]["permissions"]=="0x0000000000200000"

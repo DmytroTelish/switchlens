@@ -25,7 +25,7 @@ void __appInit(void) {
     SetSysFirmwareVersion version;
     startup=setsysGetFirmwareVersion(&version);
     if (!startup) hosversionSet(MAKEHOSVERSION(version.major,version.minor,version.micro));
-    setsysExit();
+    // Keep set:sys available for read-only sleep setting samples.
     if (startup) return;
     startup=fsInitialize();
     if (!startup && fsdevMountSdmc()) startup=Skipped;
@@ -50,11 +50,13 @@ static bool suspended(void) {
     return atomic_load(&quiet) || atomic_load(&generation)!=current_generation;
 }
 
+#include "wake_log.h"
+
 // No file, OMM or USB calls in the PSC thread. A long display transition
 // must never prevent an acknowledgement.
 static uint32_t getRequest(unsigned *value) {
     PscPmState state;
-    Result rc=pscPmModuleGetRequest(&psc,&state,NULL);
+    Result rc=pscPmModuleGetRequest(&psc,&state,&request_flags);
     if (!rc) *value=(unsigned)state;
     return rc;
 }
@@ -67,8 +69,13 @@ static void powerEvents(void *arg) {
         unsigned state=0;
         Result rc=eventWait(&psc.event,UINT64_MAX);
         atomic_store(&quiet,true);
-        atomic_fetch_add(&generation,1);
-        if (rc || servicePowerRequest(getRequest,acknowledge,delay,&state)) {
+        unsigned gen=atomic_fetch_add(&generation,1)+1;
+        uint64_t received=nowMs();
+        request_flags=0;
+        if (!rc) rc=servicePowerRequest(getRequest,acknowledge,delay,&state);
+        tracePush(&power_log,(TraceRow){received,gen,"psc",rc,state,request_flags,
+                  (unsigned)(nowMs()-received),0});
+        if (rc) {
             // Stop participating if the session has failed. Never wait on a
             // cleared event with an unacknowledged request still pending.
             pscPmModuleFinalize(&psc);
@@ -96,6 +103,9 @@ static Result initialize(void) {
     if ((rc=i2cInitialize())) return rc;
     if ((rc=i2cOpenSession(&chip,I2cDevice_Bm92t30mwv))) return rc;
     battery_init=psmInitialize();
+    if (!suspended()) time_rc=timeInitialize();
+    if (!suspended()) wake_rc=spsmInitialize();
+    record("boot_023",0,time_rc,wake_rc,0,0);
     in.preference=LeaveSystem;
     return 0;
 }
@@ -182,17 +192,9 @@ static UsbMatch identify(void) {
     return u;
 }
 
-static bool fresh(Port *p) {
-    uint8_t policy=255;
-    if (!actionFresh(engine.last,nowMs()) || mode(p,&policy) || policy || p->mode ||
-        p->cradle || suspended()) return false;
-    Input check={.usb=identify()};
-    if (!displayMatch(&check) || check.usb.id!=engine.usb_id || suspended()) return false;
-    p->rc=portState(p);
-    return !p->rc && !suspended() && actionFresh(engine.last,nowMs());
-}
+#include "preflight.h"
 
-uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
+static uint32_t perform(LinkAction a,uint8_t b[5],uint8_t pin) {
     Port p={0};
     if (!fresh(&p) || !linkCanAct(&engine.link,&p,a,pin) || suspended()) {
         engine.link.interrupted=true;
@@ -212,6 +214,12 @@ uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
     }
 }
 
+uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
+    uint32_t rc=perform(a,b,pin);
+    record("dp_action",rc,a,pin,engine.link.retain_tv,engine.link.phase);
+    return rc;
+}
+
 uint32_t studioPolicy(uint8_t value) {
     if (suspended()) return Skipped;
     Port p={0};
@@ -225,7 +233,10 @@ uint32_t studioPolicy(uint8_t value) {
             return Skipped;
     }
     if (suspended()) return Skipped;
-    return serviceDispatchIn(&omm,10,value);
+    record("policy_request",0,value,engine.stage,engine.owned,0);
+    Result rc=suspended()?Skipped:serviceDispatchIn(&omm,10,value);
+    record("policy_result",rc,value,engine.stage,engine.owned,0);
+    return rc;
 }
 
 uint32_t studioRoute(uint8_t target) {
@@ -261,6 +272,7 @@ static void update(void) {
 }
 
 static const char *message(void) {
+    if (trace_error) return "Wake trace unavailable";
     if (status.init_rc) return "Check the service startup code";
     if (!in.enabled && !engine.owned) return "Automatic switching disabled";
     if (in.policy_rc) return "TV policy unavailable";
@@ -347,15 +359,18 @@ int main(void) {
     }
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
+    bool resumed=false;
     while (true) {
         if (suspended()) {
             in.sleeping=true;
             step(&engine,&in,nowMs());
             while (atomic_load(&quiet)) delay(100);
             current_generation=atomic_load(&generation);
+            collectWake(&in.woke,&sleep_requested);
             delay(2500);
+            if (suspended()) continue;
+            resumed=true;
             in.sleeping=false;
-            in.woke=atomic_exchange(&sleep_requested,false);
             next_config=next_health=next_publish=next_event=0;
             continue;
         }
@@ -364,11 +379,24 @@ int main(void) {
             in.enabled=option(ENABLE_PATH)==1;
             next_config=ms+1000;
         }
+        recordClock(resumed);
+        if (resumed && in.woke) recordWakeReason();
+        if (suspended()) continue;
         update();
         if (suspended()) continue;
-        if (ms>=next_health) { health(); next_health=ms+5000; }
+        if (ms>=next_health) {
+            recordSetting(resumed);
+            if (suspended()) continue;
+            health();
+            next_health=ms+5000;
+        }
         if (suspended()) continue;
+        recordPort(resumed);
+        Stage from=engine.stage;
         step(&engine,&in,nowMs());
+        if (resumed || from!=engine.stage)
+            record("stage",0,from,engine.stage,engine.owned,engine.link.retain_tv);
+        resumed=false;
         in.woke=false;
         if (suspended()) continue;
         unsigned change=(unsigned)engine.stage | (in.port.power.power<<4) |
@@ -378,6 +406,7 @@ int main(void) {
         if (ms>=next_publish || change!=last_change) {
             bool record=change!=last_change || ms>=next_event;
             publish(record);
+            if (engine.stage!=Handshaking && engine.stage!=ClearingDP) flushTrace();
             if (record) next_event=ms+(engine.stage==Playing?15000:60000);
             next_publish=ms+5000;
             last_change=change;

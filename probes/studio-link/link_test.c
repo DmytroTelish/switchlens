@@ -36,9 +36,15 @@ static bool selfPowered(const Port *p) {
            !(p->power.rdo & 0xfffff);
 }
 
-const char *linkGuard(const Port *p) {
+static bool validMode(const Port *p, bool retain) {
+    if (p->cradle) return false;
+    if (!retain) return !p->mode;
+    return p->mode==1 && p->allow_input_power && p->power.power==1 && p->power.current;
+}
+
+static const char *guard(const Port *p, bool retain) {
     if (p->rc) return "Status service unavailable";
-    if (p->mode || p->cradle) return "Requires undocked handheld mode";
+    if (!validMode(p,retain)) return "Unexpected display mode";
     if (!(p->status & Attached)) return "Connect the display input directly";
     if (!sameHost(p)) return "Waiting for stable USB host and power source";
     if (!selfPowered(p)) return "Waiting for 5 V and zero requested current";
@@ -46,6 +52,9 @@ const char *linkGuard(const Port *p) {
     if (p->dp != Insert) return "Unexpected DisplayPort state";
     return NULL;
 }
+
+const char *linkGuard(const Port *p) { return guard(p,false); }
+const char *linkResumeGuard(const Port *p) { return guard(p,true); }
 
 uint8_t linkPin(const uint8_t msg[5]) {
     // BM92T automatic mode discovery returns a length-prefixed Mode VDO.
@@ -61,21 +70,21 @@ bool linkAttached(const LinkTest *t, const Port *p) {
 }
 
 static bool samePort(const LinkTest *t, const Port *p) {
-    return !p->mode && linkAttached(t,p);
+    return validMode(p,t->retain_tv) && linkAttached(t,p);
 }
 
 bool linkCanAct(const LinkTest *t, const Port *p, LinkAction a, uint8_t pin) {
     if (!samePort(t,p) || (p->status & Busy)) return false;
     switch (a) {
         case ReadBefore: case Enter:
-            return !linkGuard(p) && (p->status & Last) == t->initial_result &&
+            return !guard(p,t->retain_tv) && (p->status & Last) == t->initial_result &&
                    t->phase == (a == ReadBefore ? Armed : Entering);
         case ReadCaps: case ConfirmCaps:
             return t->phase == Entering && !(p->status & Last);
         case SetPins: case Configure:
             return t->phase == Entering && !(p->status & Last) &&
                    pin && pin == t->pin && pin == linkPin(t->caps);
-        case ExitDP: return t->phase == Stopping && t->attempted;
+        case ExitDP: return !t->retain_tv && t->phase == Stopping && t->attempted;
         default: return false;
     }
 }
@@ -109,7 +118,7 @@ static void arm(LinkTest *t, const Port *p, uint64_t now, bool press) {
         }
         return;
     }
-    if (linkGuard(p) || (t->timing && !samePort(t,p))) {
+    if (guard(p,t->retain_tv) || (t->timing && !samePort(t,p))) {
         phase(t, WaitHost, now);
         return;
     }

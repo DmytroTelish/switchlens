@@ -60,6 +60,10 @@ static void audio(Engine *e,const Input *in,bool release,uint64_t ms) {
 
 static void release(Engine *e,const Input *in,uint64_t ms,const char *why) {
     if (e->stage==Playing) e->played=ms-e->started;
+    if (e->link.retain_tv) {
+        e->link.retain_tv=false;
+        e->link.interrupted=true; // Never send exit to a partner after a failed resume.
+    }
     if (!same(e,in)) e->link.interrupted=true;
     e->audio_retry=e->retry=0;
     stage(e,Restoring,ms,why);
@@ -97,6 +101,43 @@ static void restore(Engine *e,const Input *in,uint64_t ms) {
     } else stage(e,WaitReplug,ms,e->reason);
 }
 
+// Normal discovery still requires handheld. This path keeps a TV selection
+// we already own only while the powered display is freshly verified.
+static bool poweredTV(const Engine *e,const Input *in) {
+    const Port *p=&in->port;
+    return e->owned && in->enabled && !in->sleeping && !in->policy_rc &&
+        in->policy==2 && p->mode==1 && !p->cradle && displayMatch(in) &&
+        !p->rc && p->allow_input_power && p->power.power==1 && p->power.current &&
+        (p->status&0x800)==e->wake_side;
+}
+
+bool resumeValid(const Engine *e,const Input *in,uint64_t ms) {
+    return e->stage==Handshaking && e->link.retain_tv && !e->link.interrupted &&
+        ms-e->since<10000 && actionFresh(e->link.last_tick,ms) &&
+        poweredTV(e,in) && same(e,in);
+}
+
+static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
+    LinkTest *t=&e->link;
+    const Port *p=&in->port;
+    if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p))) {
+        release(e,in,ms,"TV resume interrupted");
+        return;
+    }
+    linkStep(t,p,ms,t->phase==Armed,false);
+    if (t->phase==Finished || t->phase==Stopping) {
+        if (!t->ready_seen || t->interrupted || t->pin!=4 ||
+            (p->dp&0x8080)!=0x8080 || (p->status&0x2070)) {
+            release(e,in,ms,"TV resume failed");
+            return;
+        }
+        t->retain_tv=false;
+        e->started=ms;
+        e->played=0;
+        stage(e,Playing,ms,"TV link restored after wake");
+    }
+}
+
 void step(Engine *e,const Input *in,uint64_t ms) {
     const Port *p=&in->port;
     if (in->sleeping) {
@@ -118,6 +159,18 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->link.interrupted=true;
         if (e->was_playing && in->woke && in->enabled) e->wake_until=ms+20000;
         e->was_playing=false;
+        if (e->wake_until && in->preference==LeaveSystem && !e->requested_audio &&
+            poweredTV(e,in) && !linkResumeGuard(p)) {
+            // One attempt, with a fresh USB handle, capabilities and PD contract.
+            e->wake_until=0;
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true,.retain_tv=true};
+            e->usb_id=in->usb.id;
+            e->played=0;
+            e->trend=(Trend){0};
+            stage(e,Handshaking,ms,"Reconnecting with TV policy held");
+            linkStep(&e->link,p,ms,false,false);
+            return;
+        }
         release(e,in,ms,e->wake_until?"Checking display power after wake":"Replug after wake");
     }
     const bool detached=!p->rc && !(p->status&0x80) && !p->dp && !p->data && !p->power.power;
@@ -178,6 +231,10 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         break;
     }
     case Handshaking:
+        if (e->link.retain_tv) {
+            resumeTV(e,in,ms);
+            break;
+        }
         if (!same(e,in)) {
             stage(e,WaitReplug,ms,"Connection changed");
             break;

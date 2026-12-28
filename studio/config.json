@@ -26,6 +26,8 @@
     "usb:hs",
     "i2c",
     "psm",
+    "time:u",
+    "spsm",
     "psc:m"
   ],
   "service_host": [],

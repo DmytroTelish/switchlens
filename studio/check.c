@@ -16,7 +16,7 @@ uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
     if (a==Enter || a==SetPins || a==Configure || a==ExitDP) c.dp_commands++;
     if (a==Enter && reject==1) return Skipped;
     if (a==ReadCaps || a==ConfirmCaps) memcpy(b,(uint8_t[]){4,0x45,0,bad_pin?8:0x14,0},5);
-    if (a==Configure) in.port.dp=0x808a;
+    if (a==Configure) in.port.dp=reject==5?0x800a:0x808a;
     if (a==ExitDP) { c.exits++; in.port.dp=0x4000; }
     return 0;
 }
@@ -219,6 +219,83 @@ static void poweredWake(void) {
     in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
     in.port.status=0x4680;in.port.allow_input_power=true;advance(8000);assert(!c.tv_requests);
 }
+// Replay the 0.2.2 trace. DP falls to insert-only but OMM still reports
+// our TV policy and TV mode after the charger role changes.
+static void resumeSession(void) {
+    fresh(); in.preference=LeaveSystem; in.port.status=0x9e80; game();
+    in.port.dp=0x818a;
+    in.sleeping=true; advance(30000);
+    assert(c.restores==0 && c.dp_commands==3 && c.tv_requests==1);
+    in.sleeping=false; in.woke=true;
+    in.port.status=0x4e80; in.port.allow_input_power=true;
+    in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+    in.port.dp=0x4000; in.usb.id=144;
+}
+static void directWake(void) {
+    resumeSession();
+    advance(50); in.woke=false;
+    assert(in.policy==2 && in.port.mode==1 && c.restores==0);
+    advance(1800);
+    assert(c.dp_commands==3 && !c.active && e.owned);
+    advance(1600);
+    assert(c.active && e.owned && c.tv_requests==1 && !c.restores);
+    assert(c.dp_commands==6 && e.usb_id==144 && e.played<1500);
+    in.sleeping=true; advance(60000);
+    assert(!c.restores && c.dp_commands==6 && !c.route_changes);
+    in.sleeping=false;in.woke=true;in.port.dp=0x4000;in.usb.id++;
+    advance(50);in.woke=false;advance(5000);
+    assert(c.active && c.dp_commands==9 && c.tv_requests==1 && !c.restores);
+    detach();
+    assert(c.restores==1 && !c.exits && !in.policy && !c.route_changes);
+    // When the OS already returned to handheld, use the original one-shot path.
+    resumeSession();in.policy=in.port.mode=0;advance(3500);
+    assert(c.tv_requests==2 && !c.restores);in.port.mode=1;advance(100);
+    assert(c.active);detach();assert(c.restores==1);
+    for (int k=0;k<13;k++) {
+        resumeSession();advance(2000);in.woke=false;
+        switch(k) {
+            case 0: in.usb.id++;break;
+            case 1: in.port.power.rdo++;break;
+            case 2: in.port.status^=0x800;break;
+            case 3: in.enabled=false;break;
+            case 4: tick+=501;break;
+            case 5: in.port.allow_input_power=false;break;
+            case 6: in.port.status|=8;break;
+            case 7: in.usb.devices=2;break;
+            case 8: in.port.mode=0;break;
+            case 9: in.port.power.current=0;break;
+            case 10: in.usb.rc=1;break;
+            case 11: in.port.rc=1;break;
+            case 12: in.sleeping=true;advance(500);assert(!c.restores);
+                     in.sleeping=false;in.woke=true;break;
+        }
+        advance(24000);
+        assert(!e.owned && !in.policy && c.restores==1 && !c.exits);
+        assert(c.tv_requests==1 && c.dp_commands==3 && !c.route_changes);
+    }
+    for (int k=0;k<6;k++) {
+        resumeSession();
+        if(k==0) reject=1;             // command blocked
+        if(k==1) bad_pin=1;
+        if(k==2) reject=5;             // missing HPD
+        if(k==3) {advance(2150);in.usb.id++;}
+        if(k==4) {advance(2150);in.port.power.pdo++;}
+        if(k==5) {advance(2150);reject=3;in.enabled=false;}
+        advance(15000);
+        assert(!e.owned && !in.policy && c.tv_requests==1 && !c.exits);
+        assert(c.restores==(k==5?2u:1u) && c.dp_commands==(k==2?6u:4u));
+    }
+    for (int k=0;k<3;k++) {
+        resumeSession();advance(1400);
+        if(k==0) in.port.cradle=1;
+        if(k==1) in.policy=1;
+        if(k==2) observePolicy(&e,0,false);
+        advance(10000);
+        assert(!e.owned && !c.restores && c.dp_commands==3);
+    }
+    resumeSession();advance(2200);detach();
+    assert(!in.policy && c.restores==1 && c.tv_requests==1 && !c.exits);
+}
 static void power(void) {
     fresh(); in.power_valid=true;in.battery=50000; game(); in.battery+=1000;
     advance(310000); Trend source=e.trend;
@@ -245,6 +322,19 @@ static uint32_t sendAck(unsigned value) {
 }
 static void pauseEvent(unsigned ms) { assert(ms>0); ++pauses; }
 static void powerEvents(void) {
+    // A second PSC cycle completes during the first settle delay. Its
+    // ReadySleep bit may already have been consumed by the first iteration.
+    atomic_bool requested=true;
+    bool pending=false;
+    collectWake(&pending,&requested);
+    assert(pending && !atomic_load(&requested));
+    atomic_store(&requested,true);
+    collectWake(&pending,&requested);
+    collectWake(&pending,&requested);
+    assert(pending && !atomic_load(&requested));
+    pending=false;
+    collectWake(&pending,&requested);
+    assert(!pending);
     reject=0;
     unsigned v=0;
     assert(!servicePowerRequest(getEvent,sendAck,pauseEvent,&v));
@@ -254,6 +344,56 @@ static void powerEvents(void) {
     assert(reads==3 && acks>3 && acks<20);
     assert(actionFresh(250,750) && !actionFresh(250,751));
 }
+// The actual platform preflight, with the second hardware sample supplied
+// independently of the state machine's previous sample.
+static Input observed;
+static bool quiet;
+static uint64_t nowMs(void) { return tick; }
+static bool suspended(void) { return quiet; }
+static uint32_t mode(Port *p,uint8_t *policy) {
+    p->mode=observed.port.mode;p->cradle=observed.port.cradle;
+    *policy=observed.policy;
+    return observed.policy_rc;
+}
+static uint32_t portState(Port *p) {
+    uint32_t m=p->mode,c0=p->cradle;
+    *p=observed.port;p->mode=m;p->cradle=c0;
+    return observed.port.rc;
+}
+static UsbMatch identify(void) { return observed.usb; }
+#define engine e
+#define fresh sampleFresh
+#include "preflight.h"
+#undef fresh
+#undef engine
+static void adapter(void) {
+    Port p={0};
+    resumeSession();advance(2050);
+    observed=in;
+    assert(sampleFresh(&p));
+    assert(linkCanAct(&e.link,&p,ReadBefore,0));
+    for (int i=0;i<12;i++) {
+        observed=in; quiet=false;
+        switch(i) {
+            case 0:observed.policy=0;break;
+            case 1:observed.port.mode=0;break;
+            case 2:observed.usb.id++;break;
+            case 3:observed.port.power.rdo++;break;
+            case 4:observed.port.cradle=1;break;
+            case 5:observed.port.status^=0x800;break;
+            case 6:observed.port.allow_input_power=false;break;
+            case 7:observed.port.rc=1;break;
+            case 8:observed.policy_rc=1;break;
+            case 9:quiet=true;break;
+            case 10:observed.port.power.current=0;break;
+            case 11:tick+=501;break;
+        }
+        assert(!sampleFresh(&p));
+    }
+    quiet=false;fresh();advance(2050);observed=in;assert(sampleFresh(&p));
+    observed.port.mode=1;observed.policy=2;assert(!sampleFresh(&p));
+}
+
 int main(void) {
     Status s={.charging=true,.role=2};
     assert(!reportsCharging(&s));
@@ -264,6 +404,6 @@ int main(void) {
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     powerEvents();
-    identity(); recovery(); audio(); glitches(); power(); poweredWake();
+    identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); adapter();
     puts("Passed identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, one powered retry, audio and power tests.");
 }

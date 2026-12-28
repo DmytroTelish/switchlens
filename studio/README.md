@@ -1,14 +1,23 @@
 # Studio Switch
 
-**0.2.2 is an experimental powered wake build. Save progress before testing.**
-The initial 0.2.0 service showed a picture but froze on HOME. Disable that
-version. The cause remains unknown. 0.2.1 removed the audio service and
-permission, and passed HOME and game resume. 0.2.2 keeps audio control out
-of the boot service. Game sound through the display is still unresolved.
+**0.2.3 is a supervised direct-wake experiment.** The control app is
+unchanged at 0.2.2. The test service records sleep transitions and attempts
+to retain a TV selection it already owns during one powered reconnect.
+It never selects TV while asleep. It only responds after the system reports
+Awake. It leaves the lock screen, sleep settings, audio and power roles alone.
+The original 0.2.0 version froze on HOME. Keep that version disabled.
+
+If the system still reports our TV mode, the display is freshly identified,
+the connector orientation matches, power input is verified and the link
+needs renegotiation, keep TV selected while rebuilding the link. Allow at
+most ten seconds of polling after the first awake sample. A changed or stale
+sample or a failed handshake takes the normal recovery path. Synchronous
+service calls can extend recovery. If the direct path cannot start, the
+earlier guarded retry through automatic mode is still available.
 
 ## Install and recovery
 
-Save your work. Use only `StudioSwitch.zip` from the powered video workflow.
+Save your work. Use only `StudioSwitch.zip` from the direct TV wake workflow.
 The four files go at the SD root with their paths preserved. Never run the
 AR service, another TV override or Studio Link/Picture at the same time.
 This service does not emulate controllers. Use detached Joy-Cons or a wireless
@@ -27,22 +36,68 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 
 ## Field test
 
-1. Start from HOME with a wireless controller and no game open. Confirm
-   handheld controls, then open Studio Lab 0.2.0 and connect the display.
-   While the picture is stable, A inspects formats. Wait for release.
-   Y tests the system audio output. Note where you hear the pulses.
-2. Tap POWER once. The console may wake immediately in handheld mode.
-   Otherwise wake it manually after a few seconds. Keep the cable connected.
-   Only after an owned TV session and sleep can the service retry once
-   on a freshly matched display with a verified power input. Allow about
-   25 seconds. If the checks fail it stays handheld until disconnected.
-3. Record power direction and picture. If ready, repeat A and Y. Exit
-   with +. If stable, check HOME and resume from a saved game and compare
-   battery readings over at least five minutes. Unplug, then check handheld.
-   Stop on a stall. Longer continuous gameplay remains unverified.
-4. Check the service log for mode, power and session length. The raw
-   charging bit can be set on battery. Audio fields marked 7FFFFFFF were
-   not queried. See [Studio Lab](../probes/studio-formats/README.md).
+1. Start on HOME without a game. Use a wireless controller. Leave the AC
+   wake setting as it is for the first pass. Connect the display and wait
+   for a stable picture.
+2. Tap POWER once. Leave the cable attached and wait at least 30 seconds
+   without touching the console or controller. If both screens are still
+   off, wake the console with POWER. Allow 15 seconds for video to return.
+   The lock screen is expected. If you see no picture, unplug.
+3. If the console woke itself and is stable, a second tap after a successful
+   reconnect can test sleep with power already flowing into the Switch.
+   Leave it alone for the same interval. Wake manually only if needed.
+4. Unplug, wait ten seconds and remount in Hekate. Preserve events.csv
+   and wake.csv together, plus their earlier files if present. The log
+   cannot see whether a physical screen lit up or detect user intent.
+
+## Wake trace
+
+The service writes a bounded CSV in the StudioSwitch folder. The previous
+generation is wake-previous.csv. It rotates near 256 KiB. The power listener
+only stores events in a fixed RAM queue and acknowledges the system. The
+awake main thread flushes after the handshake. An abrupt reset can lose
+unflushed events. A dropped record means the sequence is incomplete.
+
+Each boot starts with boot_023. Within a boot sort by generation and then
+system ticks in milliseconds. Event-specific integer fields a to d are
+decimal. The result field rc is hexadecimal. Ignore payloads of failed
+queries. Zero is success, 7FFFFFFF is a skipped request. The notifications
+and main loop use separate queues. A request and its readback are separate
+evidence.
+
+| Event | a | b | c | d |
+|---|---|---|---|---|
+| boot_023 | clock init result | wake service init result | reserved | reserved |
+| psc | state | raw flags | receive through acknowledgment in ms | reserved |
+| ac_wake | 0 off, 1 on, 2 unknown | reserved | reserved | reserved |
+| awake_gap | steady seconds between awake samples | tick gap in ms | same clock source | reserved |
+| wake_raw | unclassified result word | reserved | reserved | reserved |
+| readback | OMM policy | mode | cradle | policy owned |
+| port | controller status | DP status | USB data role | power role |
+| contract | verified input | mV | mA limit | charger type |
+| display | matching device | device count | transient USB ID | interface count |
+| dp_action | LinkAction number | pin | holding TV | LinkPhase number |
+| policy_request, policy_result | requested policy | stage | ownership | reserved |
+| stage | from | to | ownership | holding TV |
+| dropped | queue number | lost events | reserved | reserved |
+
+PSC states 2 and 3 prepare for sleep, 4 and 1 prepare to wake, 0 is Awake,
+and 5 prepares for shutdown. The AC flag is bit 1 of the
+[read-only settings query](https://switchbrew.org/wiki/Settings_services#SleepFlag).
+The extra service accesses read the standard steady clock and
+[the last wake result](https://switchbrew.org/wiki/OMM_services#spsm).
+The historical [command layout](https://github.com/reswitched/SwIPC/blob/2a39037055f9c9b4ac7052c04e83430f8bf498df/ipcdefs/auto.id#L7584-L7590)
+suggests a single word. Its meaning on this firmware is unverified. The
+service never acts on it. Compare matching clock sources only. 4294967295
+marks an unknown gap. The interval includes the 2.5-second settle delay
+and is only a bracket around sleep. It is independent of the power direction
+samples, which are taken while awake.
+
+TV policy is 2 and automatic is 0. Mode 1 is TV and mode 0 is handheld.
+Power 1 means receiving and 2 means supplying. The display-ready mask is
+0x8080. Compare readbacks with the service requests and the chronological
+events.csv samples. The two clocks cannot prove the exact time spent in
+deep sleep. No clock IDs or audio samples are logged.
 
 The service requires an unambiguous 05ac:1114 USB match and DP assignment C.
 It never takes ownership of a USB interface.

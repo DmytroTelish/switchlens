@@ -34,9 +34,9 @@ uint32_t capturePump(uint64_t wait,CaptureConsumer feed,void *ctx) {
     return 0;
 }
 static bool action(Step s);
-static bool streamPackets(unsigned count,unsigned (*next)(uint8_t *,unsigned,unsigned)) {
+static bool streamPackets(unsigned count,unsigned (*next)(uint8_t *,unsigned,unsigned),bool (*drain)(void)) {
     uint8_t buf[288];
-    assert(count==30000 && q.available>=1536);
+    assert(count==30000 && q.available>=1536 && drain && !drain());
     for (unsigned i=0;i<5;i++) {
         if (next(buf,fault==8?96000:48000,i)!=288) return false;
         packets++;
@@ -114,6 +114,45 @@ static void outputTrial(void) {
     assert(strstr(logRows[31],"out=closing ms=29400 packets=600 nonzero=440"));
     assert(!strcmp(strstr(logRows[0],"peak="),strstr(logRows[31],"peak=")));
 }
+static void liveVolume(void) {
+    q=(PcmQueue){0};
+    int16_t input[3072];
+    for (int i=0;i<3072;i+=2) { input[i]=INT16_MAX;input[i+1]=INT16_MIN; }
+    pcmFeed(input,1536,&q);
+    playMode=true;
+    resetOutput();
+    uint8_t buf[288];
+    unsigned last=0;
+    for (unsigned ms=0;ms<1000;ms++) {
+        if (ms==50) setVolume(100);
+        if (ms==400) setVolume(0);
+        if (ms==550) setVolume(50);
+        if (ms==800) setVolume(25);
+        pcmFeed(input,48,&q);
+        assert(nextGamePacket(buf,48000,ms)==288);
+        int l=read24(buf),r=read24(buf+3);
+        assert(l>=0 && l<=664000 && r<=0 && r>=-664000);
+        if (ms>=5 && ms<50) assert(l>165900 && l<=166000);
+        if (ms>=50 && ms<400) assert((unsigned)l>=last && (unsigned)l-last<=3400);
+        if (ms==399) assert(l>663900);
+        if (ms>=400 && ms<550) assert(!l && !r);
+        if (ms==799) assert(l>331900 && l<=332000);
+        if (ms>=800) assert(l>165900 && l<=166000);
+        last=(unsigned)l;
+    }
+    assert(q.available==1536 && !q.silence);
+    unsigned offsets[]={29400,30000,180000,3600000,43199997};
+    for (unsigned i=0;i<5;i++) {
+        pcmFeed(input,48,&q);
+        assert(nextGamePacket(buf,48000,offsets[i])==288);
+        assert(read24(buf)>165900 && read24(buf+3)<-165900);
+    }
+    assert(nextGamePacket(buf,48000,43199999)==288);
+    assert(!read24(buf+282) && !read24(buf+285));
+    assert(!nextGamePacket(buf,48000,43200000));
+    assert(!levels[0].packets && !levels[31].packets);
+    assert(levels[1].packets==1000 && levels[1].nonzero==850);
+}
 int main(void) {
     ApplicationWait w={.launcher=166,.worker=192};
     assert(sampleApplication(&w,0,0,166)==WaitingApp);
@@ -166,5 +205,6 @@ int main(void) {
         if (fault==7 || fault==8) assert(!packets);
     }
     outputTrial();
+    liveVolume();
     puts("Audible feed required, silence timeout, 48kHz, teardown and 30s reference trial passed.");
 }

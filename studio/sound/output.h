@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <math.h>
+#include <stdatomic.h>
+#include "settings.h"
 #include "pcm.h"
 #include "../../probes/studio-formats/speaker.h"
 
-enum { TrialMs=30000, EndReference=TrialMs-SpeakerDuration,
+enum { TrialMs=30000, PlayMs=12*60*60*1000, EndReference=TrialMs-SpeakerDuration,
        ReferencePeak=166000, Unity=65536, GameGain=4*Unity };
+// The monitor publishes a single control value. No file I/O in the USB loop.
+static atomic_uint targetVolume=DefaultVolume;
+static atomic_bool manualStop;
+static bool playMode;
+static unsigned halfSteps,volumeChanges,lastVolume,mutedMs,activeMs;
+static inline void setVolume(unsigned percent) {
+    atomic_store(&targetVolume,percent<=100 ? percent : 0);
+}
+static inline bool shouldDrain(void) { return atomic_load(&manualStop); }
+static inline unsigned sessionMs(void) { return playMode ? PlayMs : TrialMs; }
 
 static inline int32_t unpackSample(const uint8_t *p) {
     int32_t v=p[0] | (p[1]<<8) | (p[2]<<16);
@@ -22,7 +34,13 @@ typedef struct {
 static Levels levels[ClosingBucket+1];
 
 static inline void measurePacket(const uint8_t *p,unsigned ms) {
-    unsigned n=ms<SpeakerDuration ? 0 : ms>=EndReference ? ClosingBucket : 1+ms/1000;
+    unsigned n=playMode ? 1+ms/1000 :
+               ms<SpeakerDuration ? 0 : ms>=EndReference ? ClosingBucket : 1+ms/1000;
+    // Keep detailed telemetry bounded even after hours of gameplay.
+    if (playMode && ms>=TrialMs) {
+        for (unsigned i=0;i<288;i++) if (p[i]) { activeMs++;break; }
+        return;
+    }
     Levels *s=&levels[n];
     bool active=false;
     for (unsigned i=0;i<2*PcmPerMs;i++,p+=3) {
@@ -34,6 +52,7 @@ static inline void measurePacket(const uint8_t *p,unsigned ms) {
     }
     s->packets++;
     s->nonzero+=active;
+    if (n && n!=ClosingBucket) activeMs+=active;
 }
 
 // Run after the USB and recorder teardown, never on the packet deadline.
@@ -42,7 +61,7 @@ static inline void reportLevels(void) {
         const Levels *s=&levels[i];
         if (!s->packets) continue;
         const char *kind=i==0 ? "opening" : i==ClosingBucket ? "closing" : "game";
-        unsigned start=i==0 ? 0 : i==1 ? SpeakerDuration :
+        unsigned start=i==0 ? 0 : i==1 && !playMode ? SpeakerDuration :
                        i==ClosingBucket ? EndReference : (i-1)*1000;
         double frames=s->packets*PcmPerMs;
         recordLab("out=%s ms=%u packets=%u nonzero=%u peak=%u,%u rms=%u,%u",
@@ -55,6 +74,29 @@ static inline void reportLevels(void) {
 // 1/8, limiting both channels together to the measured Lab pulse peak.
 // Reduce gain before the loud packet, recover over subsequent packets.
 static uint32_t gain=GameGain;
+static inline void resetOutput(void) {
+    gain=GameGain;
+    volumeChanges=mutedMs=activeMs=0;
+    lastVolume=atomic_load(&targetVolume);
+    halfSteps=2*(lastVolume<DefaultVolume ? lastVolume : DefaultVolume);
+    memset(levels,0,sizeof levels);
+}
+// 25% retains the 0.1.2 signal. Increases ramp by 0.5 percentage points
+// per millisecond. Decreases and mute apply to the next generated packet.
+static inline void applyVolume(uint8_t *out,bool reference) {
+    unsigned v=atomic_load(&targetVolume);
+    if (v!=lastVolume) { volumeChanges++;lastVolume=v; }
+    halfSteps=halfSteps<2*v ? halfSteps+1 : 2*v;
+    if (!halfSteps) { mutedMs++;memset(out,0,288);return; }
+    if (halfSteps==2*DefaultVolume || (reference && halfSteps>2*DefaultVolume)) return;
+    for (unsigned i=0;i<96;i++,out+=3) {
+        int32_t sample=unpackSample(out);
+        uint32_t bits=(uint32_t)(sample*(int32_t)halfSteps/(2*DefaultVolume));
+        out[0]=(uint8_t)bits;
+        out[1]=(uint8_t)(bits>>8);
+        out[2]=(uint8_t)(bits>>16);
+    }
+}
 static inline void gameLevel(uint8_t *out,unsigned ms) {
     uint32_t peak=0;
     for (unsigned i=0;i<288;i+=3) {
@@ -68,8 +110,8 @@ static inline void gameLevel(uint8_t *out,unsigned ms) {
     else gain=ceiling;
 
     for (unsigned j=0;j<PcmPerMs;j++) {
-        unsigned start=(ms-SpeakerDuration)*PcmPerMs+j;
-        unsigned end=(EndReference-ms)*PcmPerMs-j-1;
+        unsigned start=(ms-(playMode ? 0 : SpeakerDuration))*PcmPerMs+j;
+        unsigned end=((playMode ? PlayMs : EndReference)-ms)*PcmPerMs-j-1;
         unsigned fade=start<PcmFade ? start : end<PcmFade ? end : PcmFade;
         for (unsigned ch=0;ch<2;ch++,out+=3) {
             int64_t v=unpackSample(out);

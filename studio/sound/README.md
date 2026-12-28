@@ -1,83 +1,46 @@
-# Studio Sound 0.1.2
+# Studio Sound 0.2.0
 
-Manual test for the measured Apple Studio Display, Switch firmware 23.x
-and Studio Switch TV service. No boot flag. Keep the existing video service
-and control app. The separate StudioSound.zip contains only these files.
+Manual Apple Studio Display playback for Switch firmware 23.x with Studio Switch in TV mode. The audio worker has no boot flag. It leaves system volume, routing, power and the video service alone.
 
-- `switch/StudioSound/StudioSound.nro` opens the launcher.
-- `atmosphere/contents/4200000000534441/exefs.nsp` is the temporary worker.
+## In a game
 
-The launcher waits for two live TV status updates. X starts the worker using
-[libnx pm:shell](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/services/pm.c)
-and a single-use request for that process. A separate title keeps audio
-services out of the video service. The worker reads the local application
-mix through [libnx audrec](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/services/audrec.c).
-It never opens the microphone, changes system volume or routing, or sends
-audio to storage or a network. Menu sounds can also enter the mix.
+1. With the Switch in handheld mode, connect the display and wait for TV. Start a saved game normally. Use an audible scene with a wireless controller.
+2. Open Ultrahand with its configured shortcut and select **Overlays → Studio Sound**. Wait for **Ready for audio**, then press **A** on **Start game audio**. The panel needs two fresh video status updates. Allow several seconds.
+3. Use **Left / Right** on the slider to change the display mix in 5% steps. **Mute** preserves the slider position. Close the overlay with **B** and return to the game. Opening the panel alone never starts capture. The worker continues when the overlay closes.
+4. Reopen the overlay when needed. Use **Stop / reset** before sleeping, exiting the game or disconnecting. While the worker runs this requests a stop. When the worker is absent this clears stale requests.
 
-## Trial
+**Worker running** means the process exists. It can still be waiting for the first nonzero audio. Allow up to 45 seconds. Once playback begins, game mode has no test pulses. It continues until stopped, the selected application exits or changes, the display or power state interrupts playback, or the 12-hour session limit is reached. Start again after a stop or wake.
 
-1. Save and close the game. With TV stable, hold R and open a host
-   application such as YouTube to enter the Homebrew Menu.
-2. Open Studio Sound. Wait for READY, press X once, then check for Armed.
-   Press +, go HOME and open the game normally within 90 seconds. Accept
-   the prompt to close the host. Leave the game at an audible title screen.
-   The separate worker ignores the launcher process and waits for a different
-   application to be present for at least 600 ms. It allows up to 45 seconds
-   for nonzero samples. The 30-second stream opens with the Studio Lab
-   left and right pulses, plays the application mix for 28.8 seconds, then
-   repeats the pulses. Listen for each of the three parts separately.
-   Avoid sleep, unplugging or other USB sound tests.
-3. Allow 80 seconds from game launch before the next sleep or disconnect. Y in
-   the launcher requests early stop. If the console stalls, unplug
-   and stop. A reboot may be necessary. Never remove files during play.
-4. Preserve `switch/StudioSound/run-*.txt` with the Studio Switch logs.
-   The log reports application detection, capture start time, the signal
-   timeout, counts, peak, rate and transfer status. It omits process IDs.
-   Startup can discard older frames while opening USB. Check the audible
-   result separately. A successful launch alone does not confirm playback.
+The level is local to Studio Sound. **25%** matches version 0.1.2. Increase gradually. **100%** allows up to four times that amplitude. The limiter scales both stereo channels together. Mute and zero volume send silence. The monitor checks settings approximately every 200 ms and increases ramp up over at most 200 ms. The overlay saves changes in `switch/StudioSound/control.ini`. A missing file starts at 25% and a malformed file mutes the stream. If a write fails, check the SD before retrying.
 
-Use `start_tick_ms` to correlate capture with the video log. The timestamp
-at the start of the summary line is the time the worker finished. A
-`monitor_issue` of `stop_flag` means a stop file was present. A value of
-`status_short` means the second status read was incomplete, while
-`status_stale` means the last update was at least seven seconds old.
-`app_timeout` means no new application qualified within 90 seconds.
-`app_gone` and `app_changed` refer to a previously detected application.
-`main_issue` covers checks in the playback thread. A power transition
-can leave just the session header because final writes are skipped during
-sleep. The run log begins only after the worker accepts the launch request.
+## Homebrew Menu fallback and speaker test
 
-### Reading the output measurements
+If the overlay cannot start the worker, use the NRO launcher. Save and close the game. With TV stable, hold R and open a host application such as YouTube to enter the Homebrew Menu. Open Studio Sound, wait for READY, then choose one of these actions.
 
-Each `out` row measures the final packed samples just before USB submission.
-`opening` and `closing` describe the two 600 ms references. The `game`
-rows describe the application mix in one-second intervals aligned to stream
-start, with 400 ms in the first and last intervals. The `ms` field is the
-offset into playback. Each packet lasts one millisecond. `nonzero` counts
-packets with at least one nonzero sample. `peak` and `rms` report left and
-right magnitudes in signed 24-bit units. The worker stores only statistics.
-Use `completed` to check how many transfers actually finished.
+- **A** arms game playback with the same settings as the overlay.
+- **X** arms a 30-second check. Listen for left and right pulses, 28.8 seconds of application audio, then the same pulses again. Allow 80 seconds after launching the game for signal detection and the trial to finish. Reference pulses never exceed the original Lab peak, and follow mute and lower volume settings.
+- **Y** requests a stop or clears stale requests only after the worker is confirmed absent.
 
-The final summary's `peak` uses 16-bit input units and includes the wait
-before playback. `silence` counts filler packets generated by the queue
-on insufficient input. A value of zero can still accompany silent samples.
-The worker keeps consuming input during both references. For the mix it
-raises the original 1/32 gain to at most 1/8 and limits both channels
-together to a peak of 166,000, the same ceiling as the Lab pulses.
-The display's own gain and the acoustic output are unknown.
+After arming, press **+** and go HOME. Open the intended game within 90 seconds. Accept the prompt to close the host. The first application different from the launcher that stays present for 600 ms qualifies. A game suspended at HOME can qualify. The worker does not identify a game by name.
 
-The worker queries the application process through the process manager.
-The first stable application distinct from the launcher is eligible. A
-running application can be suspended at HOME. No particular game or
-audible output can be inferred from the process alone. The worker stops
-if that application exits or is replaced. If Homebrew Menu was opened
-through Album with a game suspended, the game can qualify immediately.
+If the console stalls, unplug and stop. A reboot may be necessary. Never change the installed files during play.
 
-The worker accepts the verified 48 kHz stereo format only. A 32 ms queue
-feeds 48 stereo frames per USB packet with quiet fade-in. It claims the
-display's free control and playback interfaces after observing nonzero
-input. It requests the idle alternate and releases sessions on exit.
-Failed transfers, disconnect or sleep abort the trial. The timeout
-cannot interrupt a blocked system call. After an interrupted trial,
-unplug and reboot before trying again. No boot settings need changing.
+## Hardware verification
+
+Use a saved game and a scene with continuous sound. Check Start, 25%, 50%, mute for several seconds, unmute, then close the overlay. Play beyond 30 seconds. Reopen and stop. Check that video and HOME still respond. Preserve `switch/StudioSound/run-*.txt` and the Studio Switch logs. The worker records levels and timing, without storing audio or process IDs.
+
+- `mode`, `initial_level`, `level` and `changes` show the playback mode and effective volume changes seen by the audio loop.
+- `muted_ms` counts packets silenced by volume or mute. `active_ms` counts application packets containing a nonzero sample across the session. `read_errors` counts unsuccessful settings reads.
+- `out` measures the final packed samples just before USB submission. Detailed one-second rows cover the first 30 seconds. During the speaker test the opening and closing pulses have their own rows. `ms` is the playback offset. Each packet spans 1 ms. `peak` and `rms` give left and right magnitudes in signed 24-bit units.
+- The last summary's `peak` uses 16-bit input units and includes the wait before playback. `silence` counts queue underruns. A silent application can still report zero underruns. Use `completed` to check transfers and `idle` for restoration.
+- `start_tick_ms` correlates capture with the video log. `main_issue` and `monitor_issue` identify failed checks. `stop_flag`, `app_gone` and `app_changed` request draining pending transfers. Sleep can leave only the session header because the worker skips final writes during a power transition.
+
+## Build and installation
+
+Use the pinned SDK and libtesla checkout from [the workflow](../../.github/workflows/studio-wake.yml). Run `python3 studio/build.py --with-sound`. The audio archive contains exactly three files. Update them together.
+
+- `switch/.overlays/StudioSound.ovl` opens the panel from Ultrahand.
+- `switch/StudioSound/StudioSound.nro` provides fallback and diagnostic launch.
+- `atmosphere/contents/4200000000534441/exefs.nsp` runs one manual session.
+
+Both entry points use [libnx pm:shell](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/services/pm.c) and a single-use request for a particular worker. The panel uses [libtesla](https://github.com/WerWolv/libtesla/tree/f766e9b607a05e9756843cbd62b3bfb98be1646c). It requires an existing overlay loader. The worker reads the application mix through [libnx audrec](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/services/audrec.c). Menu sounds can enter the mix. It never opens a microphone. The display must confirm the known 48 kHz stereo format before streaming. The worker restores idle and releases USB interfaces on normal exit. A timeout cannot interrupt a blocked system call.

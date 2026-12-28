@@ -1,4 +1,4 @@
-"""Build only Studio Switch with the pinned devkitA64 environment."""
+"""Build Studio Switch and optionally the standalone Studio Sound package."""
 import os
 import subprocess
 import sys
@@ -48,6 +48,8 @@ with ZipFile(root/"StudioSwitch.zip","w",ZIP_DEFLATED) as z:
 
 # The optional launcher and one-shot process are a separate artifact.
 # In particular they have no boot2 flag and no presence in the video zip.
+if "--with-sound" not in sys.argv:
+    sys.exit(0)
 run(sys.executable,"sound/verify.py")
 worker=compile_target("worker","sound/worker.c","sound/capture.c")
 launcher=compile_target("launcher","sound/launcher.c")
@@ -60,9 +62,21 @@ for p in (process,launch,audio_stage):
 run(tools/"elf2nso",worker,audio_stage/"main")
 run(tools/"npdmtool","sound/config.json",audio_stage/"main.npdm")
 run(tools/"build_pfs0",audio_stage,process/"exefs.nsp")
-run(tools/"nacptool","--create","Studio Sound","Switchlens fork","0.1.2",root/"sound.nacp")
+run(tools/"nacptool","--create","Studio Sound","Switchlens fork","0.2.0",root/"sound.nacp")
 run(tools/"elf2nro",launcher,launch/"StudioSound.nro","--icon="+str(nx/"default_icon.jpg"),
     "--nacp="+str(root/"sound.nacp"))
+overlay=audio/"switch/.overlays/StudioSound.ovl"
+overlay.parent.mkdir(parents=True,exist_ok=True)
+gxx=dk/"devkitA64/bin/aarch64-none-elf-g++"
+flags=[*arch,"-Os","-Wall","-D__SWITCH__","-ffunction-sections","-fdata-sections",
+       "-I"+str(nx/"include")]
+run(gcc,*flags,"-std=gnu11","-Werror","-DSOUND_OVERLAY","-c","sound/launcher.c",
+    "-o",root/"panel.o")
+run(gxx,*flags,"-std=gnu++20","-I"+str(root.parent/"libtesla/include"),
+    "-c","sound/overlay.cpp","-o",root/"overlay.o")
+run(gxx,*arch,"-specs="+str(nx/"switch.specs"),"-Wl,--gc-sections",root/"overlay.o",
+    root/"panel.o","-L"+str(nx/"lib"),"-lnx","-lm","-o",root/"overlay.elf")
+run(tools/"elf2nro",root/"overlay.elf",overlay,"--nacp="+str(root/"sound.nacp"))
 run(sys.executable,"sound/verify.py",audio)
 with ZipFile(root/"StudioSound.zip","w",ZIP_DEFLATED) as z:
     for f in sorted(audio.rglob("*")):

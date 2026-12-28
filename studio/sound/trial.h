@@ -7,29 +7,30 @@ static bool capture_started,signal_timeout;
 static uint64_t capture_tick;
 
 static unsigned nextGamePacket(uint8_t *out,unsigned rate,unsigned ms) {
-    if (rate!=48000 || ms>=TrialMs || !foreground()) return 0;
+    if (rate!=48000 || ms>=sessionMs() || !foreground()) return 0;
     capture_rc=capturePump(0,pcmFeed,&q);
     if (capture_rc || !foreground()) return 0;
     // Always drain the capture queue, including during both reference pulses.
     pcmPacket(&q,out);
-    if (ms<SpeakerDuration || ms>=EndReference) {
+    bool reference=!playMode && (ms<SpeakerDuration || ms>=EndReference);
+    if (reference) {
         unsigned offset=ms<SpeakerDuration ? ms : ms-EndReference;
         if (packetPCM(out,rate,offset)!=288) return 0;
     } else gameLevel(out,ms);
+    applyVolume(out,reference);
     measurePacket(out,ms);
     return 288;
 }
 
 static bool deliver(void) {
-    gain=GameGain;
-    return streamPackets(TrialMs,nextGamePacket);
+    return streamPackets(sessionMs(),nextGamePacket,shouldDrain);
 }
 
 // Never reserve the speaker endpoint if the OS exposes no samples.
 static bool trySound(void) {
     capture_started=signal_timeout=false;
     capture_tick=0;
-    memset(levels,0,sizeof levels);
+    resetOutput();
     if (!live() || !foreground()) return false;
     if (!waitForApplication() || !live() || !foreground()) return false;
     capture_rc=captureStart();
@@ -37,10 +38,10 @@ static bool trySound(void) {
     bool ok=false;
     capture_started=true;
     capture_tick=labNow();
-    while (foreground()) {
+    while (foreground() && !shouldDrain()) {
         if (labNow()-capture_tick>=45000) { signal_timeout=true;break; }
         capture_rc=capturePump(10000000,pcmFeed,&q);
-        if (capture_rc || !foreground()) break;
+        if (capture_rc || !foreground() || shouldDrain()) break;
         if (labNow()-capture_tick>=45000) { signal_timeout=true;break; }
         if (!q.peak) {
             q.available=0;

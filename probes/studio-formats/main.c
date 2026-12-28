@@ -64,7 +64,7 @@ static bool playbackRate(unsigned rate) { return rateOK(rate); }
 #include "transport.h"
 
 static bool deliver(void) {
-    return streamPackets(SpeakerDuration,packetPCM);
+    return streamPackets(SpeakerDuration,packetPCM,NULL);
 }
 
 static void inspect(UsbHsClientIfSession *s,unsigned num) {

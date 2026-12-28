@@ -47,7 +47,11 @@ static unsigned generate(uint8_t *out,unsigned rate,unsigned ms) {
     out[0]=(uint8_t)generated++;
     return 288;
 }
-static bool deliver(void) { return streamPackets(30000,generate); }
+static bool drain(void) {
+    return fault==5 || (fault==6 && posted>=6) || (fault==7 && posted>=300) ||
+           (fault==8 && posted>=2);
+}
+static bool deliver(void) { return streamPackets(30000,generate,drain); }
 int main(void) {
     assert(deliver());
     assert(completed==30000 && posted==30000 && generated==30000);
@@ -59,5 +63,14 @@ int main(void) {
         if (fault==3) assert(completed==10);
         if (fault==4) assert(posted==25);
     }
+    for (fault=5;fault<=7;fault++) {
+        ticks=generated=posted=completed=0;
+        assert(deliver() && completed==posted && generated==posted);
+        assert(posted==(fault==5 ? 0u : fault==6 ? 6u : 300u));
+    }
+    // Closing the application in the middle of priming must not request
+    // any more samples once the monitor has reported the transition.
+    ticks=generated=posted=completed=0;
+    assert(deliver() && generated==2 && completed==2 && posted==2);
     puts("30,000 packets, rollover, stop, timeout, short write and capture error passed.");
 }

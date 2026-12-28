@@ -71,6 +71,13 @@ static void recordLab(const char *fmt,...) {
     used+=(size_t)n;
     notes[used++]='\n';
 }
+#include "output.h"
+static unsigned settingsErrors;
+static void loadVolume(void) {
+    SoundSettings settings;
+    if (!readSettings(SOUND_SETTINGS,&settings)) settingsErrors++;
+    setVolume(settings.muted ? 0 : settings.volume);
+}
 static const char *grantIssue(void) {
     return soundStatusIssue(STOP_FILE,STATUS_PATH,ENABLE_PATH,labNow);
 }
@@ -83,14 +90,14 @@ static bool live(void) {
 static bool foreground(void) {
     uint64_t last=atomic_load(&heartbeat),now=labNow();
     if (atomic_load(&cancelled)) return false;
-    if (now-last<1200 && now-began<AppWaitMs+80000) return true;
+    if (now-last<1200 && now-began<AppWaitMs+50000+sessionMs()) return true;
     if (!main_issue) main_issue=now-last>=1200 ? "heartbeat" : "session_timeout";
     return false;
 }
 static bool waitForApplication(void) {
-    while (foreground() && labNow()-began<AppWaitMs && !atomic_load(&app_ready))
+    while (foreground() && !shouldDrain() && labNow()-began<AppWaitMs && !atomic_load(&app_ready))
         svcSleepThread(50000000);
-    if (!foreground()) return false;
+    if (!foreground() || shouldDrain()) return false;
     if (atomic_load(&app_ready)) return true;
     main_issue="app_timeout";
     return false;
@@ -110,16 +117,23 @@ static void monitor(void *unused) {
             svcSleepThread(20000000);
             if (atomic_load(&cancelled)) break;
             monitor_issue=grantIssue();
+            if (monitor_issue && !strcmp(monitor_issue,"stop_flag")) {
+                atomic_store(&manualStop,true);
+                break;
+            }
             if (monitor_issue) { atomic_store(&cancelled,true);break; }
         }
         if (atomic_load(&cancelled)) break;
+        loadVolume();
         u64 current=0;
         app_rc=pmshellGetApplicationProcessIdForShell(&current);
         uint64_t now=labNow();
         AppState s=sampleApplication(&handoff,now-began,app_rc,current);
         if (s==EndApp) {
             monitor_issue=handoff.issue;
-            atomic_store(&cancelled,true);
+            if (!strcmp(monitor_issue,"app_gone") || !strcmp(monitor_issue,"app_changed"))
+                atomic_store(&manualStop,true);
+            else atomic_store(&cancelled,true);
             break;
         }
         if (s==HaveApp && !atomic_load(&app_ready)) {
@@ -207,7 +221,7 @@ int main(void) {
     if (svcGetProcessId(&pid,CUR_PROCESS_HANDLE) || !pid) return 0;
     const uint64_t start=labNow();
     handoff.worker=pid;
-    while (!takeTicket(pid,labNow(),&handoff.launcher)) {
+    while (!takeTicket(pid,labNow(),&handoff.launcher,&playMode)) {
         if (labNow()-start>=3000) return 0;
         svcSleepThread(50000000);
     }
@@ -219,9 +233,13 @@ int main(void) {
         if (fd>=0 || errno!=EEXIST) break;
     }
     if (fd<0) return 0;
-    const char banner[]="Studio Sound 0.1.2 manual session\n";
+    const char banner[]="Studio Sound 0.2.0 manual session\n";
     logging=write(fd,banner,sizeof(banner)-1)==(ssize_t)(sizeof(banner)-1);
+    loadVolume();
+    recordLab("mode=%s initial_level=%u",playMode ? "game" : "test",atomic_load(&targetVolume));
     bool ok=logging && live() && runSession();
+    recordLab("level=%u changes=%u muted_ms=%u active_ms=%u read_errors=%u drain=%d",
+              lastVolume,volumeChanges,mutedMs,activeMs,settingsErrors,(int)shouldDrain());
     recordLab("main_issue=%s monitor_issue=%s power_ack=%08X",
               main_issue ? main_issue : "none",monitor_issue ? monitor_issue : "none",power_ack_rc);
     recordLab("ok=%d step=%u hz=%u completed=%u idle=%d halted=%d frames=%u peak=%u dropped=%u silence=%u",

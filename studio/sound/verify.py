@@ -13,13 +13,16 @@ if len(sys.argv)>1:
     sd=Path(sys.argv[1])
     module=sd/'atmosphere'/'contents'/title/'exefs.nsp'
     launcher=sd/'switch/StudioSound/StudioSound.nro'
-    assert {p for p in sd.rglob('*') if p.is_file()}=={module,launcher}
-    app=launcher.read_bytes()
-    assert app[16:20]==b'NRO0' and b'GAME AUDIO TEST' in app
-    pos=struct.unpack_from('<I',app,24)[0]
-    assert app[pos:pos+4]==b'ASET'
-    meta=pos+struct.unpack_from('<Q',app,pos+24)[0]
-    assert app[meta:meta+13]==b'Studio Sound\0' and app[meta+0x3060:meta+0x3066]==b'0.1.2\0'
+    overlay=sd/'switch/.overlays/StudioSound.ovl'
+    assert {p for p in sd.rglob('*') if p.is_file()}=={module,launcher,overlay}
+    for file,marker in [(launcher,b'GAME AUDIO TEST'),(overlay,b'Start game audio')]:
+        app=file.read_bytes()
+        assert app[16:20]==b'NRO0' and marker in app
+        pos=struct.unpack_from('<I',app,24)[0]
+        assert app[pos:pos+4]==b'ASET'
+        meta=pos+struct.unpack_from('<Q',app,pos+24)[0]
+        assert app[meta:meta+13]==b'Studio Sound\0' and app[meta+0x3060:meta+0x3066]==b'0.2.0\0'
+    assert b'/control.ini' in overlay.read_bytes()
     raw=module.read_bytes()
     magic,n,sz,_=struct.unpack_from('<4s3I',raw)
     assert magic==b'PFS0' and n==2

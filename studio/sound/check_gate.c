@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "settings.h"
 
 static uint64_t clockMs(void) { return 1500; }
 static const char *issue(void) {
@@ -18,6 +19,22 @@ static void writeSample(const char *path,const void *data,size_t bytes) {
 static void checkReasons(Status s) {
     char dir[]="/tmp/studio-gate-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
+    SoundSettings cfg;
+    assert(readSettings("control.ini",&cfg) && cfg.volume==25 && !cfg.muted);
+    for (unsigned n=0;n<=100;n+=5) {
+        assert(writeSettings("control.ini",(SoundSettings){n,true}));
+        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.muted);
+        assert(writeSettings("control.ini",(SoundSettings){n,false}));
+        assert(readSettings("control.ini",&cfg) && cfg.volume==n && !cfg.muted);
+    }
+    assert(!writeSettings("control.ini",(SoundSettings){101,false}));
+    const char *junk[]={"","volume=090\n","volume=101\nmute=0\n","volume=000\nmute=2\n",
+                        "volume=050\nmute=1\nextra","volume=-01\nmute=0\n"};
+    for (int k=0;k<6;k++) {
+        writeSample("control.ini",junk[k],strlen(junk[k]));
+        assert(!readSettings("control.ini",&cfg) && cfg.muted);
+    }
+    assert(!unlink("control.ini"));
     assert(!strcmp(issue(),"status_open"));
     writeSample("status",&s,sizeof s-1);
     assert(!strcmp(issue(),"status_short"));

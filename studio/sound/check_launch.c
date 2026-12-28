@@ -48,6 +48,7 @@ uint32_t pmshellGetProcessId(u64 *pid,u64 program) {
     if (change==4) now+=7000;
     if (change==5) readable=false;
     if (change==6) state.tick--;
+    if (change==10 && queries>=2) return 0x20f;
     if (!lookup_rc) *pid=192;
     return lookup_rc;
 }
@@ -62,6 +63,7 @@ uint32_t pmshellLaunchProgram(uint32_t flags,const NcmProgramLocation *p,u64 *pi
 }
 
 static uint64_t launcherPid(void) { return 166; }
+#define SOUND_OVERLAY
 #include "launcher.c"
 
 static Trial enter(void) {
@@ -92,11 +94,39 @@ static void touch(const char *name) {
     assert(fp && !fclose(fp));
 }
 static uint64_t launcher;
-static bool consume(uint64_t pid,uint64_t now) { return takeTicket(pid,now,&launcher); }
+static bool gameplay;
+static bool consume(uint64_t pid,uint64_t now) { return takeTicket(pid,now,&launcher,&gameplay); }
+static void overlayControls(void) {
+    enter();
+    assert(soundPanel(PanelStart).state==PanelWaiting && !launches);
+    state.tick=now=11000;
+    assert(soundPanel(PanelPoll).state==PanelReady && !launches);
+    assert(soundPanel(PanelStart).state==PanelStarting && launches==1);
+    assert(consume(192,now) && gameplay);
+    lookup_rc=0;
+    assert(soundPanel(PanelPoll).state==PanelRunning);
+    assert(soundPanel(PanelStart).state==PanelRunning && launches==1);
+    readable=false;
+    assert(soundPanel(PanelStop).state==PanelStopping && stops==1);
+    // The worker can finish before the stop action reaches PM.
+    queries=0;change=10;
+    assert(soundPanel(PanelStop).state==PanelReset);
+    change=0;
+    lookup_rc=0x20f;
+    assert(soundPanel(PanelStop).state==PanelReset && !opened);
+    stop=0;readable=true;
+    assert(soundPanel(PanelPoll).state==PanelWaiting);
+    state.tick=now=13000;
+    assert(soundPanel(PanelStart).state==PanelStarting && consume(192,now));
+    lookup_rc=0x1234;
+    assert(soundPanel(PanelPoll).state==PanelError && !opened);
+    assert(launches==2);
+}
 int main(void) {
     char dir[]="/tmp/studio-sound-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
-    assert(!issueTicket(192,10000,0) && !issueTicket(192,10000,192));
+    overlayControls();
+    assert(!issueTicket(192,10000,0,true) && !issueTicket(192,10000,192,true));
     Trial t=enter();
     pollTrial(&t,true,false);
     assert(!launches && !queries);
@@ -113,9 +143,19 @@ int main(void) {
     assert(expected[0]==192 && expected[1]==now && expected[2]==166);
     assert(!consume(191,now) && !consume(192,now-1));
     assert(!consume(192,now+3000));
-    assert(consume(192,now+2999) && launcher==166 && !consume(192,now+2999));
+    assert(consume(192,now+2999) && launcher==166 && !gameplay && !consume(192,now+2999));
     pollTrial(&t,true,false);
     assert(launches==1);
+
+    t=readyTrial();
+    t.play=true;
+    pollTrial(&t,true,false);
+    assert(consume(192,now) && gameplay && launcher==166);
+    uint64_t invalid[]={192,now,166,2};
+    FILE *bad=fopen("activate.bin","wb");
+    assert(bad && fwrite(invalid,1,sizeof invalid,bad)==sizeof invalid && !fclose(bad));
+    assert(!consume(192,now));
+    pollTrial(&t,false,true);
 
     for (change=1;change<=6;) {
         unsigned c=change;

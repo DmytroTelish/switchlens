@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 typedef unsigned (*PacketSource)(uint8_t *out,unsigned rate,unsigned ms);
-static bool streamPackets(unsigned duration,PacketSource nextPacket) {
+static bool streamPackets(unsigned duration,PacketSource nextPacket,bool (*drain)(void)) {
     Slot slots[QueueDepth]={0};
     unsigned submitted=0;
     u32 a=0,b=0;
@@ -19,11 +19,14 @@ static bool streamPackets(unsigned duration,PacketSource nextPacket) {
     const uint64_t start=labNow();
     uint64_t progress=start;
     while (completed<duration && foreground()) {
+        // Stop submitting on a manual stop, keeping every pending slot
+        // alive until its completion report. Link and sleep faults still abort.
         uint64_t now=labNow();
         if (now-start>duration+1200 || now-progress>200) break;
         for (unsigned i=0;i<QueueDepth && submitted<duration;i++) {
             Slot *s=slots+i;
             if (s->busy) continue;
+            if (drain && drain()) { duration=submitted;break; }
             s->bytes=nextPacket(packets[i],hz,submitted);
             if (!s->bytes || s->bytes>576) return false;
             armDCacheFlush(packets[i],4096);
@@ -36,6 +39,7 @@ static bool streamPackets(unsigned duration,PacketSource nextPacket) {
             s->busy=true;
             ++submitted;
         }
+        if (completed==duration) break;
         Result rc=eventWait(&ep.eventXfer,150000000);
         if (rc) { recordLab("wait rc=%08X",rc);return false; }
         eventClear(&ep.eventXfer);

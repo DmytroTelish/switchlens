@@ -43,7 +43,7 @@ static bool createStop(void) {
 
 typedef struct {
     uint64_t entered, first, last;
-    bool ready, tracking, attempted;
+    bool ready, tracking, attempted, play, activated, stopOk, reset;
     const char *message;
     uint32_t rc;
 } Trial;
@@ -82,15 +82,18 @@ static void pollTrial(Trial *t,bool start,bool stop) {
     if (t->rc && R_VALUE(t->rc)!=WorkerAbsent) {
         t->message="Could not check the Studio Sound worker.";
     } else if (stop) {
+        t->reset=t->rc!=0;
         if (t->rc) {
             // Only a proven absent worker permits clearing a stale stop.
             bool ok=clearStale(SOUND_TICKET) && clearStale(SOUND_PENDING) &&
                     clearStale(SOUND_STOP) && ticketClear();
+            t->stopOk=ok;
             t->message=ok ? "Worker absent. Trial flags reset." : "Could not clear trial flags.";
             t->rc=0;
         } else {
             int flag=stopState();
             bool ok=flag==1 || (flag==0 && createStop());
+            t->stopOk=ok;
             t->message=ok ? "Stop requested. Let the worker finish." : "Could not request a stop.";
         }
         t->ready=false;
@@ -108,7 +111,8 @@ static void pollTrial(Trial *t,bool start,bool stop) {
             if (t->rc) t->message="Launch failed. Exit and report this code.";
             else {
                 observe(t);
-                t->message=t->ready && issueTicket(pid,nowMs(),launcherPid()) ?
+                t->activated=t->ready && issueTicket(pid,nowMs(),launcherPid(),t->play);
+                t->message=t->activated ?
                     "Armed. Press +, go HOME and start or resume the game." :
                     "Trial not activated. Wait for exit, then press Y to reset.";
             }
@@ -119,7 +123,35 @@ static void pollTrial(Trial *t,bool start,bool stop) {
     pmshellExit();
 }
 
-#ifdef __SWITCH__
+#ifdef SOUND_OVERLAY
+#include "panel.h"
+PanelResult soundPanel(PanelAction action) {
+    static Trial panel;
+    if (!panel.entered) panel.entered=nowMs();
+    uint32_t rc=pmshellInitialize();
+    if (rc) return (PanelResult){PanelError,rc};
+    u64 pid=0;
+    rc=pmshellGetProcessId(&pid,SOUND_TITLE);
+    pmshellExit();
+    if (rc && R_VALUE(rc)!=WorkerAbsent) return (PanelResult){PanelError,rc};
+    if (action==PanelStop) {
+        panel.stopOk=false;
+        pollTrial(&panel,false,true);
+        if (!panel.stopOk) return (PanelResult){PanelError,panel.rc};
+        PanelState state=panel.reset ? PanelReset : PanelStopping;
+        panel=(Trial){.entered=nowMs()};
+        return (PanelResult){state,0};
+    }
+    if (!rc) return (PanelResult){stopState()==1 ? PanelStopping : PanelRunning,0};
+    if (panel.attempted) panel=(Trial){.entered=nowMs()};
+    if (stopState()!=0 || !ticketClear()) return (PanelResult){PanelBlocked,0};
+    panel.play=true;
+    pollTrial(&panel,action==PanelStart,false);
+    if (panel.rc) return (PanelResult){PanelError,panel.rc};
+    if (panel.attempted) return (PanelResult){panel.activated ? PanelStarting : PanelBlocked,0};
+    return (PanelResult){panel.ready ? PanelReady : PanelWaiting,0};
+}
+#elif defined(__SWITCH__)
 int main(void) {
     padConfigureInput(8,HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -133,17 +165,17 @@ int main(void) {
         if (down&(HidNpadButton_Plus|HidNpadButton_Minus)) break;
         uint64_t now=nowMs();
         if (now>=next || down) {
-            pollTrial(&t,down&HidNpadButton_X,down&HidNpadButton_Y);
+            t.play=(down&HidNpadButton_A)!=0;
+            pollTrial(&t,down&(HidNpadButton_X|HidNpadButton_A),down&HidNpadButton_Y);
             printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SOUND     /     GAME AUDIO TEST\x1b[0m\n\n");
             puts("  Keep TV mode on. No game needs to be open yet.");
-            puts("  Press X once when ready, then + and go HOME.");
+            puts("  A for game audio or X for the 30-second test. Then + and HOME.");
             puts("  Start a game within 90 seconds. Close the host app if prompted.");
-            puts("  Allow 45 seconds for audio. The test runs for 30 seconds.");
-            puts("  Listen for left and right pulses, game sound, then both pulses.");
-            puts("  Quiet sounds are boosted. Output is capped at the Lab pulse peak.");
-            puts("  Avoid sleep and unplugging until the test has finished.\n");
+            puts("  Allow 45 seconds for audio. Only the test plays reference pulses.");
+            puts("  Open Studio Sound in Ultrahand to change volume, mute or stop.");
+            puts("  Stop before sleep or disconnect.\n");
             if (!t.attempted)
-                puts(t.ready ? "  READY    X  Start one trial" :
+                puts(t.ready ? "  READY    A  Game playback     X  Speaker test" :
                                "  Waiting for two live Studio Display updates and clear flags.");
             if (t.message) printf("\n  %s\n",t.message);
             if (t.rc) printf("  Result %08X\n",(unsigned)t.rc);

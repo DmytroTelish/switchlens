@@ -59,7 +59,7 @@ static void audio(Engine *e,const Input *in,bool release,uint64_t ms) {
 }
 
 static void release(Engine *e,const Input *in,uint64_t ms,const char *why) {
-    e->checking_signal=false;
+    e->restart=NoRestart;
     if (e->stage==Playing) e->played=ms-e->started;
     if (e->link.retain_tv) {
         e->link.retain_tv=false;
@@ -113,13 +113,13 @@ static bool poweredTV(const Engine *e,const Input *in) {
 }
 
 bool resumeValid(const Engine *e,const Input *in,uint64_t ms) {
-    return e->stage==Handshaking && !e->checking_signal && e->link.retain_tv && !e->link.interrupted &&
+    return e->stage==Handshaking && e->restart==NoRestart && e->link.retain_tv && !e->link.interrupted &&
         ms-e->since<10000 && actionFresh(e->link.last_tick,ms) &&
         poweredTV(e,in) && same(e,in);
 }
 
-// After a second sleep the powered link can still be enabled with HPD
-// asserted. Only observe an existing pin C session with the same contract.
+// On 0.2.4 HPD stayed asserted after sleep while both screens were dark.
+// This identifies a restart candidate. It cannot confirm a visible image.
 static bool retainedSignal(const Engine *e,const Input *in) {
     const Port *p=&in->port;
     return e->link.require_c && e->link.pin==4 &&
@@ -127,21 +127,56 @@ static bool retainedSignal(const Engine *e,const Input *in) {
         (p->dp==0x808a || p->dp==0x818a);
 }
 
-static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
+// Only the synchronous stop call may pass this preflight. The old DP
+// session is disarmed and the normal link command path remains blocked.
+bool restartValid(const Engine *e,const Input *in,uint64_t ms) {
+    const LinkTest *t=&e->link;
+    return e->stage==Handshaking && e->restart==SendStop && !e->sleeping &&
+        t->retain_tv && t->interrupted && !t->attempted && t->phase==Finished &&
+        ms-e->since>=250 && ms-e->since<10000 && actionFresh(t->last_tick,ms) &&
+        poweredTV(e,in) && in->usb.id==e->usb_id && retainedSignal(e,in);
+}
+
+static void restartTV(Engine *e,const Input *in,uint64_t ms) {
     LinkTest *t=&e->link;
     const Port *p=&in->port;
-    if (e->checking_signal) {
-        if (!actionFresh(t->last_tick,ms) || in->usb.id!=e->usb_id ||
-            !poweredTV(e,in) || !retainedSignal(e,in)) {
+    if (!actionFresh(t->last_tick,ms) || ms-e->since>=10000 ||
+        !poweredTV(e,in) || !same(e,in) || (p->status&0x70)) {
+        release(e,in,ms,"TV restart interrupted");
+        return;
+    }
+    t->last_tick=ms;
+    if (e->restart==CheckSignal) {
+        if (!retainedSignal(e,in)) {
             release(e,in,ms,"TV signal changed after wake");
             return;
         }
-        t->last_tick=ms;
-        if (ms-e->since>=250) {
-            e->checking_signal=t->retain_tv=false;
-            e->started=ms;
-            stage(e,Playing,ms,"TV signal retained after wake");
-        }
+        if (ms-e->since<250) return;
+        e->restart=SendStop;
+        uint32_t rc=studioRestart();
+        e->restart=WaitIdle;
+        t->since=ms;
+        if (rc) release(e,in,ms,"TV restart stop failed");
+        return;
+    }
+    // A successful command alone is insufficient. Require a new sample
+    // with DP disabled and HPD low. Never retry the stop on timeout.
+    if (e->restart!=WaitIdle || ms-t->since>=1000) {
+        release(e,in,ms,"TV restart idle timeout");
+        return;
+    }
+    if (ms-t->since<100 || linkResumeGuard(p)) return;
+    e->restart=NoRestart;
+    *t=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true,.retain_tv=true};
+    e->reason="Rebuilding TV link after wake";
+    linkStep(t,p,ms,false,false);
+}
+
+static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
+    LinkTest *t=&e->link;
+    const Port *p=&in->port;
+    if (e->restart!=NoRestart) {
+        restartTV(e,in,ms);
         return;
     }
     if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p))) {
@@ -150,8 +185,7 @@ static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
     }
     linkStep(t,p,ms,t->phase==Armed,false);
     if (t->phase==Finished || t->phase==Stopping) {
-        if (!t->ready_seen || t->interrupted || t->pin!=4 ||
-            (p->dp&0x8080)!=0x8080 || (p->status&0x2070)) {
+        if (t->interrupted || !retainedSignal(e,in)) {
             release(e,in,ms,"TV resume failed");
             return;
         }
@@ -196,7 +230,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
                 e->link=(LinkTest){.phase=Finished,.last_tick=ms,.require_c=true,.retain_tv=true,
                     .interrupted=true,.ready_seen=true,.pin=4,.side=e->wake_side,
                     .initial_role=p->power.power,.pdo=p->power.pdo,.rdo=p->power.rdo};
-                e->checking_signal=true;
+                e->restart=CheckSignal;
                 stage(e,Handshaking,ms,"Checking existing TV signal");
                 return;
             }

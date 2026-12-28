@@ -105,7 +105,7 @@ static Result initialize(void) {
     battery_init=psmInitialize();
     if (!suspended()) time_rc=timeInitialize();
     if (!suspended()) wake_rc=spsmInitialize();
-    recordWakeEvent("boot_024",0,time_rc,wake_rc,0,0);
+    recordWakeEvent("boot_025",0,time_rc,wake_rc,0,0);
     in.preference=LeaveSystem;
     return 0;
 }
@@ -194,13 +194,23 @@ static UsbMatch identify(void) {
 
 #include "preflight.h"
 
+static const u8 stop_dp[]={5,0x3b,0x3b};
+
+uint32_t studioRestart(void) {
+    uint32_t rc=Skipped;
+    if (freshRestart() && !suspended())
+        rc=i2csessionSendAuto(&chip,stop_dp,sizeof(stop_dp),I2cTransactionOption_All);
+    recordWakeEvent("dp_restart",rc,engine.usb_id,in.port.status,in.port.dp,engine.restart);
+    return last_io=rc;
+}
+
 static uint32_t perform(LinkAction a,uint8_t b[5],uint8_t pin) {
     Port p={0};
     if (!fresh(&p) || !linkCanAct(&engine.link,&p,a,pin) || suspended()) {
         engine.link.interrupted=true;
         return last_io=Skipped;
     }
-    static const u8 enter[]={5,0x31,0x31}, start[]={5,0x36,0x36}, stop[]={5,0x3b,0x3b};
+    static const u8 enter[]={5,0x31,0x31}, start[]={5,0x36,0x36};
     static const u8 pins[]={0x60,4,6,4,0,0};
     switch (a) {
         case ReadBefore: case ReadCaps: case ConfirmCaps: return last_io=readReg(0x50,b,5);
@@ -209,7 +219,7 @@ static uint32_t perform(LinkAction a,uint8_t b[5],uint8_t pin) {
             if (pin!=4) return last_io=Skipped;
             return last_io=i2csessionSendAuto(&chip,pins,sizeof(pins),I2cTransactionOption_All);
         case Configure: return last_io=i2csessionSendAuto(&chip,start,sizeof(start),I2cTransactionOption_All);
-        case ExitDP: return last_io=i2csessionSendAuto(&chip,stop,sizeof(stop),I2cTransactionOption_All);
+        case ExitDP: return last_io=i2csessionSendAuto(&chip,stop_dp,sizeof(stop_dp),I2cTransactionOption_All);
         default: return last_io=Skipped;
     }
 }

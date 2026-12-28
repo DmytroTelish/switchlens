@@ -1,6 +1,6 @@
 # Studio Switch
 
-**0.2.4 is a supervised direct-wake experiment.** The control app is
+**0.2.5 is a supervised direct-wake experiment.** The control app is
 unchanged at 0.2.2. The test service records sleep transitions and attempts
 to retain a TV selection it already owns during one powered reconnect.
 It never selects TV while asleep. It only responds after the system reports
@@ -15,13 +15,22 @@ sample or a failed handshake takes the normal recovery path. Synchronous
 service calls can extend recovery. If the direct path cannot start, the
 earlier guarded retry through automatic mode is still available.
 
-If an already powered pin C link wakes with DP enabled and HPD high
-(`808A` or `818A`), check it for 250 ms without issuing link or mode
-commands. Require the same power role, PDO, RDO and orientation. Identify
-the display again and track its new USB handle throughout confirmation.
-A change or a gap over 500 ms aborts confirmation. No command from the
-old link, including DP exit, can run against the newly enumerated device.
-The signal and TV mode readings cannot confirm a visible image.
+On 0.2.4 a second wake reported 1080p and HPD high while both screens
+stayed black. The service now treats an already powered pin C link with
+that signal (`808A` or `818A`) as a candidate for **one link restart**.
+The old command state is discarded. The service requires the same power
+role, PDO, RDO and orientation and a freshly identified Studio Display.
+It tracks the new USB handle, observes the link for at least 250 ms and
+checks again immediately before the stop. A change of device, power,
+mode or ownership, a new sleep or a gap over 500 ms aborts the attempt.
+
+With TV selected, the service stops DP once and waits up to one second
+for a fresh insert-only status (`4000`, HPD low). Only then can the usual
+powered reconnect begin, including two seconds of stability, fresh
+capability reads, pin C configuration and a new ready signal. A wake that
+already presents `4000` skips the stop. On a detected failure, the service
+requests Auto if it still owns TV and waits for a replug. HPD can stay low
+after re-entry. Even a new high signal cannot establish that the panel lit.
 
 ## Install and recovery
 
@@ -53,10 +62,11 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 2. Tap POWER once. Leave the cable attached and wait at least 30 seconds
    without touching the console or controller. If both screens are still
    off, wake the console with POWER. Allow 15 seconds for video to return.
-   The lock screen is expected. If you see no picture, unplug.
+   The lock screen is expected. If the display stays dark, unplug and stop.
 3. If TV returns and is stable, unlock and hold HOME, then choose Sleep Mode
    to test a second sleep with the same cable attached. Leave it alone for
-   the same interval. Wake manually only if needed.
+   the same interval. Wake manually only if needed. Allow 15 seconds.
+   Note whether you saw a picture on the external display each time.
 4. Unplug, wait ten seconds and remount in Hekate. Preserve events.csv
    and wake.csv together, plus their earlier files if present. The log
    cannot see whether a physical screen lit up or detect user intent.
@@ -69,9 +79,9 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_024` for this build or `boot_023` for the prior build.
-Within a boot sort by generation and then
-system ticks in milliseconds. Event-specific integer fields a to d are
+Look for `boot_025` for this build. Prior logs can include `boot_023`
+and `boot_024`. Within a boot sort by generation and then system ticks
+in milliseconds. Event-specific integer fields a to d are
 decimal. The result field rc is hexadecimal. Ignore payloads of failed
 queries. Zero is success, 7FFFFFFF is a skipped request. The notifications
 and main loop use separate queues. A request and its readback are separate
@@ -79,7 +89,7 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_024 | clock init result | wake service init result | reserved | reserved |
+| boot_025 | clock init result | wake service init result | reserved | reserved |
 | psc | state | raw flags | receive through acknowledgment in ms | reserved |
 | ac_wake | 0 off, 1 on, 2 unknown | reserved | reserved | reserved |
 | awake_gap | steady seconds between awake samples | tick gap in ms | same clock source | reserved |
@@ -90,9 +100,15 @@ evidence.
 | wake_pd | prior link PDO | prior link RDO | sampled PDO | sampled RDO |
 | display | matching device | device count | transient USB ID | interface count |
 | dp_action | LinkAction number | pin | holding TV | LinkPhase number |
+| dp_restart | post-wake USB ID | triggering status | triggering DP status | restart state |
 | policy_request, policy_result | requested policy | stage | ownership | reserved |
 | stage | from | to | ownership | holding TV |
 | dropped | queue number | lost events | reserved | reserved |
+
+For a retained link, check the `dp_restart` result, then look for a new
+`port` sample with DP 16384, the six `dp_action` operations and finally
+DP 32906 or 33162 before stage 3. A zero restart result confirms only
+that the stop write succeeded. A skipped write has result 7FFFFFFF.
 
 PSC states 2 and 3 prepare for sleep, 4 and 1 prepare to wake, 0 is Awake,
 and 5 prepares for shutdown. The AC flag is bit 1 of the

@@ -16,7 +16,7 @@
 #define SOUND_PENDING STUDIO_SOUND_ROOT "activate.tmp"
 
 // Local handoff between the launcher and one process. Milliseconds since boot.
-typedef struct { uint64_t pid, issued; } SoundTicket;
+typedef struct { uint64_t pid, issued, launcher; } SoundTicket;
 static inline bool absent(const char *path) {
     struct stat st;
     return stat(path,&st)<0 && errno==ENOENT;
@@ -25,11 +25,11 @@ static inline bool ticketClear(void) {
     return absent(SOUND_STOP) && absent(SOUND_TICKET) && absent(SOUND_PENDING);
 }
 
-static inline bool issueTicket(uint64_t pid,uint64_t now) {
-    if (!pid || !now || !ticketClear()) return false;
+static inline bool issueTicket(uint64_t pid,uint64_t now,uint64_t launcher) {
+    if (!pid || !now || !launcher || launcher==pid || !ticketClear()) return false;
     int fd=open(SOUND_PENDING,O_WRONLY|O_CREAT|O_EXCL,0600);
     if (fd<0) return false;
-    SoundTicket ticket={pid,now};
+    SoundTicket ticket={pid,now,launcher};
     bool ok=write(fd,&ticket,sizeof ticket)==(ssize_t)sizeof ticket;
     // Publish a complete record only. A failed write leaves a harmless
     // staging file for the launcher to clear once the process has exited.
@@ -37,14 +37,16 @@ static inline bool issueTicket(uint64_t pid,uint64_t now) {
            !rename(SOUND_PENDING,SOUND_TICKET);
 }
 
-static inline bool takeTicket(uint64_t pid,uint64_t now) {
+static inline bool takeTicket(uint64_t pid,uint64_t now,uint64_t *launcher) {
     if (!pid || !absent(SOUND_STOP)) return false;
     FILE *file=fopen(SOUND_TICKET,"rb");
     if (!file) return false;
     SoundTicket ticket;
     bool ok=fread(&ticket,1,sizeof ticket,file)==sizeof ticket &&
             fgetc(file)==EOF && !ferror(file);
-    return !fclose(file) && ok && ticket.pid==pid && ticket.issued &&
-           now>=ticket.issued && now-ticket.issued<3000 &&
-           absent(SOUND_STOP) && !unlink(SOUND_TICKET);
+    if (fclose(file) || !ok || ticket.pid!=pid || !ticket.issued ||
+        !ticket.launcher || ticket.launcher==pid || now<ticket.issued ||
+        now-ticket.issued>=3000 || !absent(SOUND_STOP) || unlink(SOUND_TICKET)) return false;
+    *launcher=ticket.launcher;
+    return true;
 }

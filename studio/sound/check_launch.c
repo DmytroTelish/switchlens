@@ -61,6 +61,7 @@ uint32_t pmshellLaunchProgram(uint32_t flags,const NcmProgramLocation *p,u64 *pi
     return launch_rc;
 }
 
+static uint64_t launcherPid(void) { return 166; }
 #include "launcher.c"
 
 static Trial enter(void) {
@@ -90,9 +91,12 @@ static void touch(const char *name) {
     FILE *fp=fopen(name,"wb");
     assert(fp && !fclose(fp));
 }
+static uint64_t launcher;
+static bool consume(uint64_t pid,uint64_t now) { return takeTicket(pid,now,&launcher); }
 int main(void) {
     char dir[]="/tmp/studio-sound-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
+    assert(!issueTicket(192,10000,0) && !issueTicket(192,10000,192));
     Trial t=enter();
     pollTrial(&t,true,false);
     assert(!launches && !queries);
@@ -103,9 +107,13 @@ int main(void) {
     pollTrial(&t,true,false);
     assert(launches==1 && !opened && !t.rc);
     assert(!access("activate.bin",F_OK));
-    assert(!takeTicket(191,now) && !takeTicket(192,now-1));
-    assert(!takeTicket(192,now+3000));
-    assert(takeTicket(192,now+2999) && !takeTicket(192,now+2999));
+    FILE *issued=fopen("activate.bin","rb");
+    uint64_t expected[3];
+    assert(issued && fread(expected,sizeof(uint64_t),3,issued)==3 && !fclose(issued));
+    assert(expected[0]==192 && expected[1]==now && expected[2]==166);
+    assert(!consume(191,now) && !consume(192,now-1));
+    assert(!consume(192,now+3000));
+    assert(consume(192,now+2999) && launcher==166 && !consume(192,now+2999));
     pollTrial(&t,true,false);
     assert(launches==1);
 
@@ -133,7 +141,7 @@ int main(void) {
     t=readyTrial();
     launch_rc=0x525;
     pollTrial(&t,true,false);
-    assert(launches==1 && !opened && t.rc==launch_rc && !takeTicket(192,now));
+    assert(launches==1 && !opened && t.rc==launch_rc && !consume(192,now));
     pollTrial(&t,true,false);
     assert(launches==1);
     t=readyTrial();
@@ -157,12 +165,12 @@ int main(void) {
     }
     t=readyTrial();
     touch("activate.tmp");
-    assert(!takeTicket(192,now));
+    assert(!consume(192,now));
     pollTrial(&t,true,false);
     assert(!launches && !access("activate.tmp",F_OK));
     touch("activate.bin");
     touch("stop.flag");
-    assert(!takeTicket(192,now));
+    assert(!consume(192,now));
     lookup_rc=0x2001;
     pollTrial(&t,false,true);
     assert(!access("stop.flag",F_OK) && !access("activate.bin",F_OK));
@@ -176,14 +184,14 @@ int main(void) {
     pollTrial(&t,true,false);
     assert(!access("activate.bin",F_OK));
     touch("stop.flag");
-    assert(!takeTicket(192,now));
+    assert(!consume(192,now));
     pollTrial(&t,false,true);
-    assert(!takeTicket(192,now));
+    assert(!consume(192,now));
     t=readyTrial();
     pollTrial(&t,true,false);
     FILE *fp=fopen("activate.bin","ab");
     assert(fp && fputc(1,fp)==1 && !fclose(fp));
-    assert(!takeTicket(192,now));
+    assert(!consume(192,now));
     pollTrial(&t,false,true);
     assert(!chdir("/") && !rmdir(dir));
     puts("Launcher passed live status, PM errors, single-use process tickets and guarded stop/reset.");

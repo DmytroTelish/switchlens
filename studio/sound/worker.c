@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include "gate.h"
 #include "ticket.h"
+#include "application.h"
 #include "capture.h"
 #include "pcm.h"
 #include "../../probes/studio-formats/speaker.h"
@@ -41,6 +42,13 @@ void __appExit(void) {}
 
 static PcmQueue q;
 static atomic_bool cancelled,done,transition;
+static atomic_bool app_ready;
+static ApplicationWait handoff;
+static Result app_rc;
+static uint64_t found_ms;
+// Single writer per field. Only the main thread formats notes, after joining.
+static const char *monitor_issue,*main_issue;
+static Result power_ack_rc;
 static atomic_uint_fast64_t heartbeat;
 static bool logging,uncached,timeout;
 static Result host_rc=Skipped;
@@ -63,33 +71,65 @@ static void recordLab(const char *fmt,...) {
     used+=(size_t)n;
     notes[used++]='\n';
 }
+static const char *grantIssue(void) {
+    return soundStatusIssue(STOP_FILE,STATUS_PATH,ENABLE_PATH,labNow);
+}
 static bool live(void) {
     if (atomic_load(&cancelled)) return false;
-    struct stat st;
-    if (stat(STOP_FILE,&st)==0 || errno!=ENOENT) return false;
-    FILE *fp=fopen(STATUS_PATH,"rb");
-    Status s;
-    if (!fp) return false;
-    bool ok=fread(&s,1,sizeof(s),fp)==sizeof(s);
-    fclose(fp);
-    return ok && soundLive(&s,labNow(),option(ENABLE_PATH)) && !atomic_load(&cancelled);
+    const char *issue=grantIssue();
+    if (issue && !main_issue) main_issue=issue;
+    return !issue && !atomic_load(&cancelled);
 }
 static bool foreground(void) {
     uint64_t last=atomic_load(&heartbeat),now=labNow();
-    return !atomic_load(&cancelled) && now-last<1200 && now-began<80000;
+    if (atomic_load(&cancelled)) return false;
+    if (now-last<1200 && now-began<AppWaitMs+80000) return true;
+    if (!main_issue) main_issue=now-last>=1200 ? "heartbeat" : "session_timeout";
+    return false;
+}
+static bool waitForApplication(void) {
+    while (foreground() && labNow()-began<AppWaitMs && !atomic_load(&app_ready))
+        svcSleepThread(50000000);
+    if (!foreground()) return false;
+    if (atomic_load(&app_ready)) return true;
+    main_issue="app_timeout";
+    return false;
 }
 // File reads run outside both the transfer loop and the sleep listener.
 static void monitor(void *unused) {
     (void)unused;
+    app_rc=pmshellInitialize();
+    if (app_rc) {
+        monitor_issue="app_init";
+        atomic_store(&cancelled,true);
+        return;
+    }
     while (!atomic_load(&done) && !atomic_load(&cancelled)) {
-        if (!live()) {
+        if (grantIssue()) {
             // The video service rewrites status.bin in place.
             svcSleepThread(20000000);
-            if (!live()) { atomic_store(&cancelled,true);break; }
+            if (atomic_load(&cancelled)) break;
+            monitor_issue=grantIssue();
+            if (monitor_issue) { atomic_store(&cancelled,true);break; }
         }
-        atomic_store(&heartbeat,labNow());
+        if (atomic_load(&cancelled)) break;
+        u64 current=0;
+        app_rc=pmshellGetApplicationProcessIdForShell(&current);
+        uint64_t now=labNow();
+        AppState s=sampleApplication(&handoff,now-began,app_rc,current);
+        if (s==EndApp) {
+            monitor_issue=handoff.issue;
+            atomic_store(&cancelled,true);
+            break;
+        }
+        if (s==HaveApp && !atomic_load(&app_ready)) {
+            found_ms=now-began;
+            atomic_store(&app_ready,true);
+        }
+        atomic_store(&heartbeat,now);
         svcSleepThread(200000000);
     }
+    pmshellExit();
 }
 
 static PscPmModule listener;
@@ -104,7 +144,8 @@ static void power(void *unused) {
             atomic_store(&cancelled,true);
             atomic_store(&transition,true);
         }
-        if (rc || pscPmModuleAcknowledge(&listener,state)) {
+        if (!rc) power_ack_rc=pscPmModuleAcknowledge(&listener,state);
+        if (rc || power_ack_rc) {
             atomic_store(&cancelled,true);
             break;
         }
@@ -151,6 +192,10 @@ static bool runSession(void) {
     threadWaitForExit(&watcher);
     threadClose(&watcher);
     pscmExit();
+    recordLab("app state=%u rc=%08X detected=%d after_ms=%llu",handoff.state,app_rc,
+              (int)atomic_load(&app_ready),(unsigned long long)found_ms);
+    recordLab("capture_started=%d start_tick_ms=%llu signal_timeout=%d",
+              capture_started,(unsigned long long)capture_tick,signal_timeout);
     recordLab("monitor=%08X usb=%08X capture=%08X stop=%08X cancelled=%d",
               rc,host_rc,capture_rc,stop_rc,(int)atomic_load(&cancelled));
     return ok && restored && !timeout && !atomic_load(&cancelled);
@@ -161,7 +206,8 @@ int main(void) {
     u64 pid=0;
     if (svcGetProcessId(&pid,CUR_PROCESS_HANDLE) || !pid) return 0;
     const uint64_t start=labNow();
-    while (!takeTicket(pid,labNow())) {
+    handoff.worker=pid;
+    while (!takeTicket(pid,labNow(),&handoff.launcher)) {
         if (labNow()-start>=3000) return 0;
         svcSleepThread(50000000);
     }
@@ -173,9 +219,11 @@ int main(void) {
         if (fd>=0 || errno!=EEXIST) break;
     }
     if (fd<0) return 0;
-    const char banner[]="Studio Sound 0.1.0 manual session\n";
+    const char banner[]="Studio Sound 0.1.1 manual session\n";
     logging=write(fd,banner,sizeof(banner)-1)==(ssize_t)(sizeof(banner)-1);
     bool ok=logging && live() && runSession();
+    recordLab("main_issue=%s monitor_issue=%s power_ack=%08X",
+              main_issue ? main_issue : "none",monitor_issue ? monitor_issue : "none",power_ack_rc);
     recordLab("ok=%d step=%u hz=%u completed=%u idle=%d halted=%d frames=%u peak=%u dropped=%u silence=%u",
               ok,failed,hz,completed,restored,timeout,q.frames,q.peak,q.dropped,q.silence);
     pcmWipe(&q);

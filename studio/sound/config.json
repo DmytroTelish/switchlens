@@ -23,6 +23,7 @@
     "fsp-srv",
     "usb:hs",
     "audrec:u",
+    "pm:shell",
     "psc:m"
   ],
   "service_host": [],

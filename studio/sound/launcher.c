@@ -17,6 +17,10 @@ enum { WorkerAbsent=0x20f };
 
 #ifdef __SWITCH__
 static uint64_t nowMs(void) { return armTicksToNs(armGetSystemTick())/1000000; }
+static uint64_t launcherPid(void) {
+    u64 pid=0;
+    return svcGetProcessId(&pid,CUR_PROCESS_HANDLE) ? 0 : pid;
+}
 static int currentEnabled(void) { return option(ENABLE_PATH); }
 static bool readStatus(Status *out) {
     FILE *file=fopen(STATUS_PATH,"rb");
@@ -104,8 +108,8 @@ static void pollTrial(Trial *t,bool start,bool stop) {
             if (t->rc) t->message="Launch failed. Exit and report this code.";
             else {
                 observe(t);
-                t->message=t->ready && issueTicket(pid,nowMs()) ?
-                    "Launched. Press + now and resume your saved game." :
+                t->message=t->ready && issueTicket(pid,nowMs(),launcherPid()) ?
+                    "Armed. Press +, go HOME and start or resume the game." :
                     "Trial not activated. Wait for exit, then press Y to reset.";
             }
             t->attempted=true;
@@ -131,10 +135,10 @@ int main(void) {
         if (now>=next || down) {
             pollTrial(&t,down&HidNpadButton_X,down&HidNpadButton_Y);
             printf("\x1b[2J\x1b[1;1H\x1b[36m  STUDIO SOUND     /     GAME AUDIO TEST\x1b[0m\n\n");
-            puts("  Open a saved game at its title screen first. Keep TV mode on.");
-            puts("  Press X once when ready, then + and return to the game.");
-            puts("  Wait up to 45 seconds for game sound. The quiet trial lasts");
-            puts("  30 seconds at 1/32 amplitude. No game audio is saved.");
+            puts("  Keep TV mode on. No game needs to be open yet.");
+            puts("  Press X once when ready, then + and go HOME.");
+            puts("  Start a game within 90 seconds. Close the host app if prompted.");
+            puts("  Allow 45 seconds for sound, then 30 seconds of quiet playback.");
             puts("  Avoid sleep and unplugging until the test has finished.\n");
             if (!t.attempted)
                 puts(t.ready ? "  READY    X  Start one trial" :

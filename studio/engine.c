@@ -343,6 +343,26 @@ static void followInput(Engine *e,const Input *in,uint64_t ms) {
     }
 }
 
+// Only retain discovery across two empty observations. Never clear a
+// failed-link unplug requirement, ownership or a pending wake attempt.
+static bool emptyDiscovery(const Engine *e,const Input *in) {
+    const Port *p=&in->port;
+    return e->stage==WatchingPort && e->link.phase==WaitHost &&
+        !e->owned && !e->link.attempted && !e->wake_until && !e->usb_seen &&
+        in->enabled && !in->policy_rc && !in->policy && !in->usb.rc && !in->usb.devices &&
+        !p->rc && !p->cradle && !p->mode && !p->dp && !p->data && !p->power.power &&
+        (p->status==0 || p->status==0x0020);
+}
+
+// 0.2.10 observed this exact source contract on wake and again on the
+// successful replug. It permits discovery only, never a role change.
+static bool sourceHost(const Port *p) {
+    return (p->status&~0x800u)==0x9680 && !p->allow_input_power &&
+        p->power.power==2 && !p->power.charger && p->power.voltage==5000 &&
+        p->power.current==500 && p->power.pdo==0x22019032 &&
+        p->power.rdo==0x12000000 && !linkGuard(p);
+}
+
 void step(Engine *e,const Input *in,uint64_t ms) {
     const Port *p=&in->port;
     // Only the initial observation can start discovery without first
@@ -357,6 +377,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     e->replug=observeReplug(e,in,ms);
     followInput(e,in,ms);
     if (in->sleeping) {
+        e->source_wake=false;
         if (!in->enabled) e->empty_before_sleep=false;
         if (!e->sleeping) {
             e->was_playing=e->stage==Playing && e->owned && in->enabled && !e->lost;
@@ -372,13 +393,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     }
     // Empty authorizes a fresh look only. It never grants permission
     // to ignore a nonzero command result on the new connection.
-    if (!e->sleeping) {
-        e->empty_before_sleep=e->stage==WatchingPort && e->link.phase==WaitHost &&
-            !e->owned && !e->link.attempted && !e->wake_until && !e->usb_seen &&
-            in->enabled && !in->policy_rc && !in->policy && !in->usb.rc && !in->usb.devices &&
-            !p->rc && !p->cradle && !p->mode && !p->dp && !p->data && !p->power.power &&
-            (p->status==0 || p->status==0x0020);
-    }
+    if (!e->sleeping) e->empty_before_sleep=emptyDiscovery(e,in);
     e->waiting_sink=!e->sleeping && waitingSink(e,in);
     if (e->waiting_sink) e->wake_side=p->status&0x800;
     if (e->link.attempted && !actionFresh(e->last,ms)) e->link.interrupted=true;
@@ -391,18 +406,28 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->link.interrupted=true;
         if (e->was_playing && in->woke && in->enabled) e->wake_until=ms+20000;
         e->was_playing=false;
-        // An empty port has no previous side. Bind it only from an
-        // already qualified powered host on this first fresh wake sample.
+        bool normal=in->woke && in->normal_wake && in->enabled &&
+            !e->owned && !in->policy_rc && !in->policy && !p->mode && !p->cradle;
+        if (normal && e->empty_before_sleep && emptyDiscovery(e,in)) {
+            // Still empty after a normal wake. Reset all timing and
+            // capability data, but keep watching through a quick resleep.
+            e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
+            e->replug=NoBaseline;
+            return;
+        }
+        // With no old partner to resume, bind the side on this sample.
+        // A source may enumerate late, but must keep the same contract.
+        e->source_wake=normal && e->empty_before_sleep && sourceHost(p) &&
+            !in->usb.rc && (!in->usb.devices || displayMatch(in));
         bool new_host=e->empty_before_sleep && displayMatch(in) &&
             (p->status&~0x800u)==0x4680 && p->allow_input_power &&
             p->power.power==1 && p->power.current && !linkGuard(p);
         e->empty_before_sleep=false;
-        bool discover=(e->sink_resume || new_host) && in->woke && in->normal_wake && in->enabled &&
-            !e->owned && !in->policy_rc && !in->policy && !p->mode && !p->cradle;
+        bool discover=normal && (e->sink_resume || new_host || e->source_wake);
         if (discover) {
-            if (new_host) e->wake_side=p->status&0x800;
+            if (new_host || e->source_wake) e->wake_side=p->status&0x800;
             e->wake_until=ms+20000;
-            stage(e,WaitReplug,ms,"Waiting for powered host");
+            stage(e,WaitReplug,ms,e->source_wake ? "Waiting for display identity" : "Waiting for powered host");
         }
         e->sink_resume=false;
         bool hold=e->wake_until && in->preference==LeaveSystem && !e->requested_audio &&
@@ -436,10 +461,12 @@ void step(Engine *e,const Input *in,uint64_t ms) {
     if (e->wake_until) {
         // The old TV request must be settled before any re-entry. Do not
         // reuse pre-sleep discovery, USB device ID or capabilities.
-        bool matching=eligible && !p->mode && !p->cradle && !p->rc &&
-            p->allow_input_power && p->power.power==1 && p->power.current &&
+        bool power_ok=e->source_wake ? sourceHost(p) :
+            p->allow_input_power && p->power.power==1 && p->power.current;
+        bool matching=eligible && !p->mode && !p->cradle && !p->rc && power_ok &&
             (p->status&0x800)==e->wake_side && !(p->status&0x78) && !linkGuard(p);
         if (ms>=e->wake_until || !in->enabled || detached ||
+            (e->source_wake && (!power_ok || in->usb.rc || in->policy_rc || in->policy)) ||
             (!in->policy_rc && (p->cradle || (in->policy && !e->owned))) ||
             (!p->rc && ((p->status&3) || (p->status&0x80 && (p->status&0x800)!=e->wake_side))) ||
             (!in->usb.rc && in->usb.devices && !displayMatch(in)) ||
@@ -447,13 +474,14 @@ void step(Engine *e,const Input *in,uint64_t ms) {
                 !actionFresh(e->link.last_tick,ms) ||
                 (e->link.timing && !linkAttached(&e->link,p))))) {
             e->wake_until=0;
+            e->source_wake=false;
             if (e->stage==WatchingPort || e->stage==WaitReplug)
-                stage(e,WaitReplug,ms,"Powered retry unavailable. Replug.");
+                stage(e,WaitReplug,ms,"Wake retry unavailable. Replug.");
         } else if (e->stage==WaitReplug && !e->owned && matching) {
             e->link=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true};
             e->usb_seen=true;
             e->usb_id=in->usb.id;
-            stage(e,WatchingPort,ms,"Confirming powered display");
+            stage(e,WatchingPort,ms,e->source_wake ? "Confirming display" : "Confirming powered display");
         }
     }
     switch (e->stage) {
@@ -480,7 +508,10 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->usb_id=in->usb.id;
         e->usb_seen=true;
         e->link.require_c=true;
-        if (e->link.phase==Armed) e->wake_until=0; // Consume before the first action.
+        if (e->link.phase==Armed) {
+            e->wake_until=0; // Consume before the first action.
+            e->source_wake=false;
+        }
         linkStep(&e->link,p,ms,e->link.phase==Armed,false);
         if (e->link.phase==Finished || e->link.attempted) e->replug=NoBaseline;
         if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);

@@ -55,7 +55,7 @@ public:
     tsl::elm::Element *createUI() override {
         if (mounted) badSettings=!readSettings(SOUND_SETTINGS,&settings);
         command(PanelPoll);
-        auto *frame=new tsl::elm::OverlayFrame("Studio Sound","0.2.1    /    Apple Studio Display");
+        auto *frame=new tsl::elm::OverlayFrame("Studio Sound","0.2.2    /    Apple Studio Display");
         auto *list=new tsl::elm::List();
         list->addItem(new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer *r,s32 x,s32 y,s32 w,s32) {
             const bool error=badSettings || !mounted || status.state==PanelError;

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE
-#include "gate.h"
 #include <assert.h>
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include "settings.h"
+#include "monitor_io.h"
 
 static uint64_t clockMs(void) { return 1500; }
 static const char *issue(void) {
@@ -16,6 +15,81 @@ static void writeSample(const char *path,const void *data,size_t bytes) {
     FILE *fp=fopen(path,"wb");
     assert(fp && fwrite(data,1,bytes,fp)==bytes && !fclose(fp));
 }
+static unsigned elapsed;
+static Status sample;
+static SoundFileStats stats;
+static SoundSettings mix;
+enum Fault { Persistent, ReplaceStatus, ReplaceMix, Stop, Disable, Disconnect, Stale, Interrupt, Both };
+static enum Fault fault;
+static uint64_t nowMs(void) { return 7500+elapsed; }
+static bool waitMs(unsigned ms) {
+    elapsed+=ms;
+    assert(ms<=20 && elapsed<=120);
+    if (fault==Interrupt) return false;
+    if (fault==Stop) writeSample("stop","",0);
+    if (fault==Disable) writeSample("enabled","0",1);
+    if (elapsed>=60) {
+        Status s=sample;
+        if (fault==Disconnect) s.match=0;
+        if (fault==Stale) s.tick=550; // Fresh at 7500 ms, stale at 7560.
+        if (fault==ReplaceStatus || fault==Both || fault==Disconnect || fault==Stale)
+            writeSample("status",&s,sizeof s);
+        if (fault==ReplaceMix) assert(writeSettings("control.ini",(SoundSettings){100,false,3}));
+    }
+    return true;
+}
+static const char *pollFiles(enum Fault f) {
+    elapsed=0;
+    fault=f;
+    stats=(SoundFileStats){0};
+    const SoundFiles files={"stop","status","enabled","control.ini",nowMs,waitMs};
+    return pollSoundFiles(&files,&stats,&mix);
+}
+static void fileRecovery(Status s) {
+    sample=s;
+    assert(writeSettings("control.ini",(SoundSettings){100,false,3}));
+    assert(!unlink("status"));
+    assert(!pollFiles(ReplaceStatus));
+    assert(elapsed==60 && stats.statusRecovered==1 && stats.statusErrno==ENOENT);
+    assert(!mix.muted && mix.volume==100 && mix.boost==3);
+
+    writeSample("status",&s,sizeof s-1);
+    assert(!pollFiles(ReplaceStatus) && elapsed==60);
+    assert(stats.statusRecovered==1 && !stats.statusErrno);
+    assert(!unlink("status"));
+    assert(!strcmp(pollFiles(Persistent),"status_open") && elapsed==120);
+    assert(!strcmp(pollFiles(Interrupt),"cancelled") && elapsed==20);
+    assert(!strcmp(pollFiles(Stop),"stop_flag") && elapsed==20);
+    assert(!unlink("stop"));
+    assert(!strcmp(pollFiles(Disable),"disabled") && elapsed==20);
+    writeSample("enabled","1",1);
+    assert(!strcmp(pollFiles(Disconnect),"display_match") && elapsed==60);
+    assert(!strcmp(pollFiles(Persistent),"display_match") && !elapsed);
+    // First recovered sample must pass current safety checks.
+    assert(!unlink("status"));
+    assert(!strcmp(pollFiles(Stale),"status_stale") && elapsed==60);
+    writeSample("status",&s,sizeof s);
+
+    writeSample("control.ini","bo",2);
+    assert(!pollFiles(ReplaceMix) && elapsed==60);
+    assert(!mix.muted && mix.volume==100 && mix.boost==3 && stats.settingsRecovered==1);
+    writeSample("control.ini","bo",2);
+    assert(!strcmp(pollFiles(Stop),"stop_flag") && elapsed==20);
+    assert(!unlink("stop"));
+    assert(!unlink("status"));
+    assert(!pollFiles(Both) && elapsed==120 && mix.muted);
+    assert(stats.statusRecovered==1 && !stats.settingsRecovered && stats.settingsErrors>0);
+    assert(!unlink("control.ini"));
+    // Losing a previously seen file may not unmute a stream.
+    assert(monitorSettings("control.ini",&stats,&mix)==MixMissing && mix.muted);
+    assert(stats.settingsErrno==ENOENT);
+    assert(!pollFiles(Persistent) && !mix.muted && mix.volume==25 && !mix.boost);
+    const char *bad="boost=9\nvolume=100\nmute=0\n";
+    writeSample("control.ini",bad,strlen(bad));
+    assert(!pollFiles(Persistent) && mix.muted && !mix.boost && !elapsed);
+    assert(!unlink("control.ini"));
+}
+
 static void checkReasons(Status s) {
     char dir[]="/tmp/studio-gate-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
@@ -59,6 +133,7 @@ static void checkReasons(Status s) {
     assert(!strcmp(issue(),"disabled"));
     writeSample("enabled","1",1);
     assert(!issue());
+    fileRecovery(s);
     FILE *extra=fopen("status","ab");
     assert(extra && fputc(0,extra)==0 && !fclose(extra));
     const char *reason=issue();
@@ -93,5 +168,5 @@ int main(void) {
         assert(!soundLive(&s,1001,1));
         *invalid[i]=old;
     }
-    puts("Sound grant rejected stale, unavailable, inactive and conflicting video states.");
+    puts("Sound status and settings recovery, retry limits, cancellation and grant checks passed.");
 }

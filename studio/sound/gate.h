@@ -30,13 +30,19 @@ static inline const char *soundStatusIssue(const char *stop,const char *status,
     struct stat st;
     if (!stat(stop,&st)) return "stop_flag";
     if (errno!=ENOENT) return "stop_stat";
+    errno=0;
     FILE *fp=fopen(status,"rb");
     if (!fp) return "status_open";
     Status s;
     bool full=fread(&s,1,sizeof s,fp)==sizeof s;
     bool extra=full && fgetc(fp)!=EOF;
     bool error=ferror(fp);
-    if (fclose(fp) || error) return "status_read";
+    int code=errno;
+    if (fclose(fp) || error) {
+        if (error) errno=code;
+        return "status_read";
+    }
+    errno=0;
     if (!full) return "status_short";
     if (extra) return "status_extra";
     int enabled=option(enable);

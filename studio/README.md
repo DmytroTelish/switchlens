@@ -1,6 +1,6 @@
 # Studio Switch
 
-**0.2.10 service trial with the 0.2.6 control app.** Discovery starts as
+**0.2.11 service trial with the 0.2.6 control app.** Discovery starts as
 soon as the OS services are ready. A display connected before boot can
 leave the Switch in USB device mode. In that state it cannot identify the
 display. A manual sleep and wake can give the OS a chance to negotiate input power. The service
@@ -45,12 +45,19 @@ It requires fresh identity, matching cable orientation, confirmed input
 power, automatic handheld policy, then normal stability and pin checks.
 If any check fails after qualifying the peer, unplug before retrying.
 
-The service can also discover a display first attached during sleep. If the last
-idle handheld sample showed an empty port, the first sample after a normal
-wake must already identify one Studio Display, verified incoming power and
-a clean idle host. It binds the new orientation then waits for two seconds of
-stable readings. A missed identity, stale status, disabled service or changed
-partner still requires a replug. No power negotiation is initiated.
+If the port was empty before sleep and remains empty on a normal wake,
+0.2.11 keeps watching it. This covers a second sleep before the usual
+unplug delay finishes. It never clears a lockout from an earlier failed link.
+
+If a display is attached while the console sleeps with the port empty,
+the service accepts a newly verified input-powered display or the same
+5 V / 500 mA source contract observed on a successful replug. In the
+second case the Switch supplies power and runs on battery. The service
+can wait up to 20 seconds for USB identification on that exact contract.
+It requires a single matched display, unchanged orientation, two seconds
+of stable readings and the usual pin and ready checks. A changed device,
+failed handshake or loss of power requires a replug. No USB role or
+charging settings are changed.
 
 When the OS changes an active link from output to input power without
 sleep, the service checks the same display, orientation, verified input
@@ -146,7 +153,7 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_0210` at service entry, `services` when initialization finishes
+Look for `boot_0211` at service entry, `services` when initialization finishes
 and `first_port` on the first port reading. Use the tick differences to
 measure setup time. The first USB match can arrive on a later poll.
 Within a boot sort by generation and then system ticks
@@ -158,8 +165,9 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
+| wake_check | empty before sleep | still empty after wake | 5 V source check active | power role |
 | empty_wake | normal wake | retry window open | port status | display matched |
-| boot_0210 | reserved | reserved | reserved | reserved |
+| boot_0211 | reserved | reserved | reserved | reserved |
 | services | startup step (10 ready) | retries | clock init result | wake service init result |
 | first_port | enabled | controller status | DP status | USB match |
 | power_words | reported PDO | reported RDO | controller status | DP status |

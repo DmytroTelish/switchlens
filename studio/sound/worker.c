@@ -7,7 +7,7 @@
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "gate.h"
+#include "monitor_io.h"
 #include "ticket.h"
 #include "application.h"
 #include "capture.h"
@@ -72,11 +72,11 @@ static void recordLab(const char *fmt,...) {
     notes[used++]='\n';
 }
 #include "output.h"
-static unsigned settingsErrors;
-static void loadVolume(void) {
-    SoundSettings settings;
-    if (!readSettings(SOUND_SETTINGS,&settings)) settingsErrors++;
-    setMix(settings);
+static SoundFileStats fileStats;
+static bool monitorWait(unsigned ms) {
+    if (atomic_load(&cancelled) || atomic_load(&done)) return false;
+    svcSleepThread((int64_t)ms*1000000);
+    return !atomic_load(&cancelled) && !atomic_load(&done);
 }
 static const char *grantIssue(void) {
     return soundStatusIssue(STOP_FILE,STATUS_PATH,ENABLE_PATH,labNow);
@@ -111,20 +111,18 @@ static void monitor(void *unused) {
         atomic_store(&cancelled,true);
         return;
     }
+    const SoundFiles files={STOP_FILE,STATUS_PATH,ENABLE_PATH,SOUND_SETTINGS,labNow,monitorWait};
     while (!atomic_load(&done) && !atomic_load(&cancelled)) {
-        if (grantIssue()) {
-            // The video service rewrites status.bin in place.
-            svcSleepThread(20000000);
-            if (atomic_load(&cancelled)) break;
-            monitor_issue=grantIssue();
-            if (monitor_issue && !strcmp(monitor_issue,"stop_flag")) {
-                atomic_store(&manualStop,true);
-                break;
-            }
-            if (monitor_issue) { atomic_store(&cancelled,true);break; }
+        SoundSettings settings;
+        const char *issue=pollSoundFiles(&files,&fileStats,&settings);
+        if (atomic_load(&cancelled) || atomic_load(&done)) break;
+        if (issue) {
+            monitor_issue=issue;
+            if (!strcmp(issue,"stop_flag")) atomic_store(&manualStop,true);
+            else atomic_store(&cancelled,true);
+            break;
         }
-        if (atomic_load(&cancelled)) break;
-        loadVolume();
+        setMix(settings);
         u64 current=0;
         app_rc=pmshellGetApplicationProcessIdForShell(&current);
         uint64_t now=labNow();
@@ -233,15 +231,20 @@ int main(void) {
         if (fd>=0 || errno!=EEXIST) break;
     }
     if (fd<0) return 0;
-    const char banner[]="Studio Sound 0.2.1 manual session\n";
+    const char banner[]="Studio Sound 0.2.2 manual session\n";
     logging=write(fd,banner,sizeof(banner)-1)==(ssize_t)(sizeof(banner)-1);
-    loadVolume();
+    SoundSettings settings;
+    monitorSettings(SOUND_SETTINGS,&fileStats,&settings);
+    setMix(settings);
     unsigned initial=atomic_load(&targetVolume);
     recordLab("mode=%s initial_level=%u initial_boost_db=%u",
               playMode ? "game" : "test",initial&255,(initial>>8)*6);
     bool ok=logging && live() && runSession();
     recordLab("level=%u changes=%u muted_ms=%u active_ms=%u read_errors=%u drain=%d",
-              lastVolume,volumeChanges,mutedMs,activeMs,settingsErrors,(int)shouldDrain());
+              lastVolume,volumeChanges,mutedMs,activeMs,fileStats.settingsErrors,(int)shouldDrain());
+    recordLab("status_errors=%u status_recovered=%u status_errno=%d",
+              fileStats.statusErrors,fileStats.statusRecovered,fileStats.statusErrno);
+    recordLab("settings_recovered=%u settings_errno=%d",fileStats.settingsRecovered,fileStats.settingsErrno);
     if (playMode) recordLab("boost_db=%u full_ms_0=%u full_ms_6=%u full_ms_12=%u full_ms_18=%u",
                             lastBoost*6,fullMs[0],fullMs[1],fullMs[2],fullMs[3]);
     recordLab("main_issue=%s monitor_issue=%s power_ack=%08X",

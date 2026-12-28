@@ -297,7 +297,8 @@ static const char *message(void) {
     if (in.port.rc) return "USB-C status unavailable";
     if (engine.stage==Playing && in.port.allow_input_power) return "TV with verified power input";
     if (engine.stage==WatchingPort) {
-        if (engine.wake_until) return "Confirming powered display after wake";
+        if (engine.wake_until) return engine.source_wake ?
+            "Confirming display on Switch power" : "Confirming powered display after wake";
         if (engine.link.phase==NeedUnplug) return "Unplug USB-C for one second";
         if (!in.enabled) return "Disabled";
         if (!(in.port.status&0x80)) return "Ready for the Studio Display";
@@ -374,7 +375,7 @@ int main(void) {
     if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) status.init_rc=Skipped;
     BootState boot={0};
     in.preference=LeaveSystem;
-    recordWakeEvent("boot_0210",status.init_rc,0,0,0,0);
+    recordWakeEvent("boot_0211",status.init_rc,0,0,0,0);
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
     bool resumed=false;
@@ -433,6 +434,9 @@ int main(void) {
         bool empty_wake=engine.sleeping && engine.empty_before_sleep;
         unsigned prior_role=engine.link.initial_role;
         step(&engine,&in,nowMs());
+        if (resumed)
+            recordWakeEvent("wake_check",in.port.rc,empty_wake,engine.empty_before_sleep,
+                            engine.source_wake,in.port.power.power);
         if (empty_wake)
             recordWakeEvent("empty_wake",0,in.normal_wake,engine.wake_until!=0,in.port.status,displayMatch(&in));
         if (sink_wake)

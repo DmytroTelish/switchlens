@@ -215,6 +215,93 @@ static void emptyToPoweredWake(void) {
     }
 }
 
+// Replay 0.2.10. The first wake still saw an empty port. The next
+// sleep began 945 ms after returning to discovery, before the old
+// unplug debounce and poll interval could both complete.
+static void quickWake(void) {
+    reset(); in.preference=LeaveSystem;
+    for (tick=10477;tick<33107;tick+=250) step(&e,&in,tick);
+    in.sleeping=in.woke=true;
+    step(&e,&in,46835);
+    in.sleeping=false; in.normal_wake=true;
+    step(&e,&in,49399);
+    in.woke=false;
+    for (tick=49539;tick<50484;tick+=250) step(&e,&in,tick);
+    assert(!c.link_calls && !c.tv_requests);
+    in.sleeping=in.woke=true;
+    step(&e,&in,73564);
+    in.sleeping=false;
+    tick=76089; plug();
+    in.port.status=0x9e80;
+    in.usb.id=4; in.usb.interfaces=8; in.usb.protocol=32;
+}
+static void quickEmptyWake(void) {
+    for (int k=0;k<4;k++) {
+        quickWake();
+        if (k==1) {
+            in.port.status=0x4e80; in.port.allow_input_power=true;
+            in.port.power=(PowerState){1,1,15000,3000,0x4b12c,0x3004b12c};
+        }
+        if (k==2) in.port.status=0x9680;
+        if (k==3) in.usb=(UsbMatch){0};
+        advance(50); in.woke=false;
+        if (k==3) {
+            advance(1450); assert(!c.link_calls);
+            plug(); in.port.status=0x9e80;
+        }
+        advance(1950); assert(!c.link_calls);
+        advance(1500);
+        assert(c.tv_requests==1 && c.dp_commands==3 && in.policy==2);
+        in.port.mode=1; advance(25000);
+        assert(c.active && c.tv_requests==1 && !c.route_changes);
+        detach(); assert(!in.policy && c.restores==1);
+    }
+
+    for (int k=0;k<25;k++) {
+        quickWake();
+        switch (k) {
+            case 0: in.normal_wake=false;break;
+            case 1: in.woke=false;break;
+            case 2: in.enabled=false;break;
+            case 3: in.port.status|=0x20;break;
+            case 4: in.port.status|=0x2000;break;
+            case 5: in.port.power.pdo++;break;
+            case 6: in.port.power.rdo++;break;
+            case 7: in.port.power.current=0;break;
+            case 8: in.port.power.power=1;break;
+            case 9: in.port.data=2;break;
+            case 10: in.usb.devices=2;break;
+            case 11: in.usb.product++;break;
+            case 12: in.port.dp=0x808a;break;
+            case 13: in.policy=2;break;
+            case 14: in.port.cradle=1;break;
+            case 15: in.usb.rc=1;break;
+            case 16: in.usb=(UsbMatch){0};break;
+        }
+        advance(50); in.woke=false; advance(1450);
+        switch (k) {
+            case 16: advance(21000);break;
+            case 17: in.port.status^=0x800;break;
+            case 18: in.usb.id++;break;
+            case 19: tick+=501;break;
+            case 20: in.port.power.rdo++;break;
+            case 21: in.port.power.voltage=15000;break;
+            case 22: in.usb.devices=0;break;
+            case 23: in.enabled=false;break;
+            case 24: in.sleeping=true;break;
+        }
+        advance(100);
+        in.sleeping=false; in.enabled=true; in.policy=0;
+        plug(); in.port.status=0x9e80;
+        advance(25000);
+        assert(!c.link_calls && !c.tv_requests);
+    }
+    quickWake(); reject=1; advance(4000); reject=0;
+    assert(c.dp_commands==1 && !c.tv_requests);
+    in.sleeping=true; advance(50); in.sleeping=false; advance(25000);
+    assert(c.dp_commands==1 && !c.tv_requests);
+}
+
 // Boot cable in the device role. Require new host identity after normal wake.
 static void bootPowerRecovery(void) {
     for (int k=0;k<20;k++) {
@@ -957,6 +1044,6 @@ int main(void) {
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     startupTests(); powerEvents(); replugTests();
-    connectedBoot(); emptyToPoweredWake(); bootPowerRecovery(); livePowerChange(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
+    connectedBoot(); emptyToPoweredWake(); quickEmptyWake(); bootPowerRecovery(); livePowerChange(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
     puts("Passed startup, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, one-shot video refresh, audio and power tests.");
 }

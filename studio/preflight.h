@@ -21,7 +21,11 @@ static bool fresh(Port *p) {
     if (!readFresh(&check)) return false;
     *p=check.port;
     if (engine.link.retain_tv) return resumeValid(&engine,&check,nowMs());
-    return !check.policy && !p->mode && (engine.link.attempted || !(p->status&0x78));
+    if (check.policy || p->mode) return false;
+    if (engine.link.attempted)
+        return engine.link.initial_result!=0x20 || !(p->status&0x78);
+    // linkCanAct also checks the exact initial result on ReadBefore and Enter.
+    return initialStatus(&engine,p);
 }
 static bool freshTV(void) {
     Port p={0};

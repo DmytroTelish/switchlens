@@ -133,7 +133,42 @@ bool discoveryAwake(Engine *e,bool woke,uint64_t ms) {
     LinkPhase phase=e->link.phase==NeedUnplug ? NeedUnplug : WaitHost;
     e->link=(LinkTest){.phase=phase,.last_tick=ms};
     e->usb_seen=false;
+    e->replug=NoBaseline;
     return true;
+}
+
+// 0.2.6 saw LASTCMD=aborted on an empty port (0020) and again after
+// attachment (9EA0). Only carry this exact result over a measured unplug.
+// A change before Enter revokes the exception for this connection.
+static Replug observeReplug(Engine *e,const Input *in,uint64_t ms) {
+    const Port *p=&in->port;
+    if (e->stage!=WatchingPort || e->owned || e->sleeping || e->wake_until ||
+        e->link.attempted || !in->enabled || in->sleeping || in->policy_rc ||
+        in->policy || p->mode || p->cradle || p->rc || in->usb.rc) return NoBaseline;
+    Replug prior=actionFresh(e->last,ms) ? e->replug : NoBaseline;
+    if (p->status==0x0020 && !p->dp && !p->power.power && !p->data && !in->usb.devices) {
+        if (prior!=TimingEmpty && prior!=ProvenEmpty) e->empty_since=ms;
+        return ms-e->empty_since>=750 ? ProvenEmpty : TimingEmpty;
+    }
+    if (prior<ProvenEmpty || p->dp!=0x4000) return NoBaseline;
+    if (prior==ProvenEmpty) e->source_side=p->status&0x800;
+    if ((p->status&0x800)!=e->source_side) return NoBaseline;
+    // Allow the observed source startup while the OS still reports no roles.
+    unsigned s=p->status&~0x800u;
+    if (prior!=SourceMatched && (s==0x12a0 || s==0x96a0) &&
+        !p->power.power && !p->data && !in->usb.devices) return SourceStarting;
+    if (s!=0x96a0 || linkGuard(p)) return NoBaseline;
+    if (!in->usb.devices && prior!=SourceMatched) return SourceStarting;
+    if (!displayMatch(in) || (prior==SourceMatched &&
+        (in->usb.id!=e->usb_id || !linkAttached(&e->link,p)))) return NoBaseline;
+    return SourceMatched;
+}
+
+bool initialStatus(const Engine *e,const Port *p) {
+    if (!(p->status&0x78)) return true;
+    return e->replug==SourceMatched && e->stage==WatchingPort &&
+        !e->wake_until && !e->link.retain_tv && !e->link.attempted &&
+        p->status==(0x96a0|e->source_side) && !linkGuard(p);
 }
 
 static bool invalidReady(const LinkTest *t,const Port *p) {
@@ -229,6 +264,8 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         if (in->enabled && !in->sleeping)
             e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
     }
+    Replug previous=e->replug;
+    e->replug=observeReplug(e,in,ms);
     if (in->sleeping) {
         if (!e->sleeping) {
             e->was_playing=e->stage==Playing && e->owned && in->enabled && !e->lost;
@@ -309,7 +346,8 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             linkStep(&e->link,p,ms,false,false);
             return;
         }
-        if (!eligible || (p->status&0x78) || (e->usb_seen && in->usb.id!=e->usb_id)) {
+        if (!eligible || !initialStatus(e,p) || (previous==SourceMatched && e->replug!=SourceMatched) ||
+            (e->usb_seen && in->usb.id!=e->usb_id)) {
             e->usb_seen=false;
             e->link=(LinkTest){.phase=WaitHost,.last_tick=ms};
             return;
@@ -323,6 +361,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         e->link.require_c=true;
         if (e->link.phase==Armed) e->wake_until=0; // Consume before the first action.
         linkStep(&e->link,p,ms,e->link.phase==Armed,false);
+        if (e->link.phase==Finished || e->link.attempted) e->replug=NoBaseline;
         if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);
         else if (e->link.attempted) {
             e->played=e->restores=0;
@@ -345,6 +384,8 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         }
         linkStep(&e->link,p,ms,false,!eligible || invalidReady(&e->link,p));
         if (e->link.phase==Finished) stage(e,WaitReplug,ms,e->link.result);
+        else if (e->link.initial_result==0x20 && e->link.phase==Stopping && (p->status&0x78))
+            stage(e,WaitReplug,ms,"Command unconfirmed. Replug.");
         else if (e->link.ready_seen && e->link.phase==Stopping && eligible && knownSignal(p)) {
             e->tv_rc=studioPolicy(2);
             e->owned=e->tv_rc!=Skipped; // A transport error may follow a successful write.

@@ -1,10 +1,11 @@
 # Studio Switch
 
-**0.2.6 supports starting Atmosphère with the Studio Display attached.**
-Connect it before, during or after startup. The boot service starts checking
-its dependencies immediately. No countdown or initial unplug is required.
-Video switching begins in the running OS. Hekate and the boot logo remain
-outside the service's control.
+**0.2.7 service trial with the 0.2.6 control app.** Discovery starts as
+soon as the OS services are ready. A display connected before boot can
+leave the Switch in USB device mode. In that state it cannot identify the
+display. Unplug for three seconds, then reconnect at HOME. The service
+never requests a USB role change. Hekate and the boot logo remain outside
+the service's control.
 
 The service still requires automatic switching enabled, automatic policy,
 handheld mode, no dock, one matching USB device, an idle DisplayPort link
@@ -13,6 +14,15 @@ and checks the ready signal before requesting TV. It accepts the observed
 5 V source or a verified input contract. It never forces the power role.
 An already active, unowned link is left alone. If the first connection
 fails or you disable and re-enable switching, disconnect and reconnect.
+
+On 0.2.6 the last command result stayed at 0x20 even with no cable
+inserted. The [BM92T status fields](https://github.com/CTCaer/switch-l4t-kernel-4.9/blob/2d0059fd3167a8df756de2aa0489d4aa70a9fc15/drivers/misc/bm92txx.c#L77-L99)
+distinguish that previous abort from a current fault or busy controller.
+0.2.7 permits this specific result only after at least 750 ms with
+status 0020 on an empty port, followed by a fresh match on the observed
+5 V host connection. Both preflight reads must still agree. After Enter,
+the result must clear before the service can configure the link. This
+exception never applies to a connected boot or to a powered wake retry.
 
 The first check runs as soon as required service calls return successfully.
 When a dependency is unavailable the service retries that step at 250 ms
@@ -55,9 +65,11 @@ after re-entry. Even a new high signal cannot establish that the panel lit.
 
 ## Install and recovery
 
-Save your work. Use only `StudioSwitch.zip` from the direct TV wake workflow.
-The four files go at the SD root with their paths preserved. Never run the
-AR service, another TV override or Studio Link/Picture at the same time.
+Save your work. For this service-only update from 0.2.6, replace only
+`atmosphere/contents/4200000000534450/exefs.nsp` from the verified
+`StudioSwitch.zip` in the direct TV wake workflow. Keep the installed
+control app, logs, boot flag and enable preference. Never run the AR
+service, another TV override or Studio Link/Picture at the same time.
 This service does not emulate controllers. Use detached Joy-Cons or a wireless
 controller. Leave the display connected during startup if you like.
 After a failed attempt, disconnect for at least three seconds before retrying.
@@ -75,13 +87,11 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 ## Field test
 
 1. Connect the powered display before launching Atmosphère. Stay on HOME
-   with a wireless controller. Check that the picture arrives on its own.
-   If both screens stay dark, unplug and stop. For the optional sleep
-   checks you can temporarily turn off **System Settings →
-   Sleep Mode → Wake When AC Adapter Is Disconnected**. This affects other
-   chargers too. [Nintendo](https://www.nintendo.com/en-gb/Support/Troubleshooting/How-to-Change-the-Sleep-Mode-Settings-on-Nintendo-Switch-1496818.html)
-   documents wake on both connection and disconnection. The service only
-   reads this setting. Wait for a stable picture.
+   with a wireless controller. If still handheld after ten seconds at HOME,
+   unplug for three seconds and reconnect once. Allow ten seconds for TV.
+   If it stays handheld, skip sleep and go to step 4. If both screens stay
+   dark, unplug and stop. Leave sleep settings unchanged. Only try the
+   optional sleep checks with a stable picture.
 2. Tap POWER once. Leave the cable attached and wait about ten seconds
    without touching the console or controller. If both screens are still
    off, wake the console with POWER. Allow 15 seconds for video to return.
@@ -102,7 +112,7 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_026` at service entry, `services` when initialization finishes
+Look for `boot_027` at service entry, `services` when initialization finishes
 and `first_port` on the first port reading. Use the tick differences to
 measure setup time. The first USB match can arrive on a later poll.
 Within a boot sort by generation and then system ticks
@@ -114,9 +124,13 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_026 | reserved | reserved | reserved | reserved |
+| boot_027 | reserved | reserved | reserved | reserved |
 | services | startup step (10 ready) | retries | clock init result | wake service init result |
 | first_port | enabled | controller status | DP status | USB match |
+| power_words | reported PDO | reported RDO | controller status | DP status |
+| sink_psm | battery service USB role | charger type | voltage limit in mV | input limit in mA |
+| sink_offer | cached offer count | first 5 V offer | data role swap flag | reserved |
+| replug | prior state | new state | controller status | USB match |
 | psc | state | raw flags | receive through acknowledgment in ms | reserved |
 | ac_wake | 0 off, 1 on, 2 unknown | reserved | reserved | reserved |
 | awake_gap | steady seconds between awake samples | tick gap in ms | same clock source | reserved |
@@ -131,6 +145,13 @@ evidence.
 | policy_request, policy_result | requested policy | stage | ownership | reserved |
 | stage | from | to | ownership | holding TV |
 | dropped | queue number | lost events | reserved | reserved |
+
+For `replug`, 0 has no baseline, 1 is timing an empty port, 2 confirms
+it, 3 is waiting for host or identity and 4 has matched the display.
+The service consumes the baseline at the first attempt. It collects up
+to six sink diagnostics per boot on the five-second health timer. An offer
+read requires independent confirmation of USB PD input. A cached offer
+cannot prove partner identity or establish that a role change would work.
 
 For a retained link, check the `dp_restart` result, then look for a new
 `port` sample with DP 16384, the six `dp_action` operations and finally

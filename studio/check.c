@@ -3,6 +3,7 @@
 #include "power.h"
 #include "startup.h"
 #include "shared.h"
+#include "contract.h"
 #include <assert.h>
 
 typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes,link_calls,restarts; bool active; } Counts;
@@ -11,7 +12,10 @@ static Engine e;
 static Input in;
 static uint64_t tick;
 static unsigned reject, bad_pin;
+static bool checkReplug;
+static bool secondSample(LinkAction a, uint8_t pin);
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
+    if (checkReplug && !secondSample(a,pin)) return Skipped;
     ++c.link_calls;
     assert(linkCanAct(&e.link,&in.port,a,pin));
     assert(displayMatch(&in));
@@ -50,6 +54,7 @@ static void advance(unsigned ms) {
     }
 }
 static void reset(void) {
+    checkReplug=false;
     e=(Engine){0}; c=(Counts){0}; in=(Input){.enabled=true,.audio=3};
     tick=0; reject=bad_pin=0;
 }
@@ -571,6 +576,144 @@ static UsbMatch identify(void) { return observed.usb; }
 #include "preflight.h"
 #undef fresh
 #undef engine
+static unsigned offersRead, sinkEvents, offerRc, offerCount, offerDrd;
+static uint32_t readReg(uint8_t reg,uint8_t *out,uint8_t n) {
+    assert(!quiet && reg==8 && n==29);
+    ++offersRead;
+    memcpy(out,(uint8_t[]){4,0x32,0x90,1,2},5);
+    if (reject==1) out[0]=29;
+    return reject==2 ? 41:0;
+}
+static void recordWakeEvent(const char *name,uint32_t rc,unsigned a,unsigned b,unsigned c1,unsigned d) {
+    ++sinkEvents;
+    if (!strcmp(name,"sink_offer")) {
+        offerRc=rc; offerCount=a; offerDrd=c1;
+        if (!rc) assert(b==0x02019032 && d==0);
+    } else assert(!strcmp(name,"sink_psm"));
+}
+#define engine e
+#include "sink_log.h"
+#undef engine
+static void sinkTrace(void) {
+    reset(); quiet=false;
+    Supply fields={.role=1,.type=1,.mv=15000,.input=3000};
+    in.port=(Port){.status=0x4da0,.dp=0x4000};
+    for (int k=0;k<12;k++) {
+        Input restore=in;
+        if (k==0) quiet=true;
+        if (k==1) in.enabled=false;
+        if (k==2) in.port.status|=0x2000;
+        if (k==3) in.port.data=1;
+        if (k==4) in.port.rc=1;
+        if (k==5) in.port.mode=1;
+        if (k==6) in.policy=2;
+        if (k==7) in.port.status|=1;
+        if (k==8) in.port.cradle=1;
+        if (k==9) in.port.power.power=2;
+        if (k==10) in.port.dp=0x808a;
+        if (k==11) in.port.status|=8;
+        recordSink(0,&fields);
+        in=restore; quiet=false;
+    }
+    assert(!offersRead && !sinkEvents);
+    recordSink(1,&fields); fields.role=0; recordSink(0,&fields);
+    assert(!offersRead && offerRc==Skipped && !offerCount);
+    fields.role=1;
+    recordSink(0,&fields);
+    assert(offersRead==1 && !offerRc && offerCount==1 && offerDrd==1);
+    reject=1; recordSink(0,&fields);
+    assert(offerRc==Skipped && !offerCount && !offerDrd);
+    reject=2; recordSink(0,&fields);
+    assert(offerRc==41 && !offerCount && !offerDrd);
+    for (int k=0;k<15;k++) recordSink(0,&fields);
+    assert(offersRead==4 && sinkEvents==12 && !c.link_calls && !c.tv_requests);
+}
+static bool secondSample(LinkAction a, uint8_t pin) {
+    observed=in;
+    if (reject==40 && a==ReadBefore) observed.port.status=0x9e80;
+    if (reject==41 && a==Enter) observed.port.status=0x9ec0;
+    if (reject==42 && a==Enter) observed.usb.id++;
+    if (reject==43 && a==Enter) observed.port.power.rdo++;
+    if (reject==44 && a==Enter) observed.policy=2;
+    if (reject==45 && a==ReadCaps) observed.port.status|=0x20;
+    if (reject==46 && a==Enter) tick+=501;
+    Port p;
+    return sampleFresh(&p) && linkCanAct(&e.link,&p,a,pin);
+}
+
+static void emptyWithResult(void) {
+    in.port=(Port){.status=0x20}; in.usb=(UsbMatch){0};
+    advance(1550);
+}
+static void matchedSource(void) {
+    plug(); in.port.status=0x9ea0;
+    checkReplug=true;
+}
+static void replugTests(void) {
+    // Observed 0.2.6 sequence. Supply a plausible 5 V contract and
+    // simulated acknowledgements, neither recorded by the old service.
+    reset(); in.preference=LeaveSystem; tick=10401;
+    in.port=(Port){.status=0x4da0,.dp=0x4000}; advance(22700);
+    in.sleeping=true; advance(6500); in.sleeping=false; in.woke=true;
+    advance(50); in.woke=false; advance(5300);
+    in.port.status=0x0da0; advance(100);
+    assert(e.stage==WaitReplug && !c.link_calls);
+    emptyWithResult();
+    in.port=(Port){.status=0x1aa0,.dp=0x4000}; advance(250);
+    in.port.status=0x9ea0; advance(250);
+    matchedSource(); in.usb.devices=0; advance(1350);
+    in.usb.devices=1; in.usb.id=4; advance(2000); assert(!c.link_calls);
+    advance(100); assert(c.link_calls==2 && c.dp_commands==1 && !c.tv_requests);
+    in.port.status=0x9e80; advance(1200);
+    assert(c.link_calls==6 && c.tv_requests==1 && !c.restarts);
+    in.port.mode=1; advance(1000); assert(c.active);
+    detach(); assert(c.restores==1);
+
+    // Neither an attached boot nor a short or unverified detach qualifies.
+    reset(); matchedSource(); advance(10000); assert(!c.link_calls);
+    reset(); in.port.status=0x20; advance(750); matchedSource(); advance(5000);
+    assert(!c.link_calls);
+    reset(); in.port.status=0x10; advance(1550); matchedSource(); advance(5000);
+    assert(!c.link_calls);
+    for (unsigned k=0;k<18;k++) {
+        reset(); emptyWithResult(); matchedSource(); advance(1950);
+        Input prior=in;
+        switch (k) {
+            case 0: in.enabled=false; break;
+            case 1: in.port.status=0x9e80; break;
+            case 2: in.port.status=0x9ea8; break;
+            case 3: in.port.status|=1; break;
+            case 4: in.port.status|=0x2000; break;
+            case 5: in.port.rc=1; break;
+            case 6: in.port.cradle=1; break;
+            case 7: in.port.mode=1; break;
+            case 8: in.policy=2; break;
+            case 9: in.usb.id++; break;
+            case 10: in.usb.devices=0; break;
+            case 11: in.usb.devices=2; break;
+            case 12: in.usb.rc=1; break;
+            case 13: in.port.power.power=1; break;
+            case 14: in.port.dp=0x808a; break;
+            case 15: tick+=501; break;
+            case 16: in.sleeping=true; break;
+            case 17: in.port.status^=0x800; break;
+        }
+        advance(50); in=prior; advance(5000);
+        assert(!c.link_calls && !c.tv_requests);
+    }
+    for (unsigned k=40;k<=46;k++) {
+        reset(); emptyWithResult(); matchedSource(); reject=k;
+        advance(2100); in.port.status=0x9e80; advance(6000);
+        assert(c.tv_requests==0 && e.stage==WaitReplug);
+        if (k!=45) assert(!c.dp_commands);
+    }
+    // The old result is never an acknowledgement of our own Enter.
+    reset(); emptyWithResult(); matchedSource(); advance(10000);
+    assert(c.link_calls==2 && !c.tv_requests && !c.exits && e.stage==WaitReplug);
+    emptyWithResult(); matchedSource(); in.port.status^=0x800; advance(2100);
+    assert(c.link_calls==4); in.port.status=0x9680; advance(1200);
+    assert(c.tv_requests==1);
+}
 // Exercise the actual independent sample before the simulated stop write.
 // A stop can fail, leave HPD high, or take time to reach insert-only.
 uint32_t studioRestart(void) {
@@ -715,7 +858,7 @@ int main(void) {
     s.power_rc=1; assert(!reportsCharging(&s));
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
-    startupTests(); powerEvents();
+    startupTests(); powerEvents(); replugTests(); sinkTrace();
     connectedBoot(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); restartFailures(); adapter();
-    puts("Passed startup, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, guarded restart, audio and power tests.");
+    puts("Passed startup, sink logging, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, guarded restart, audio and power tests.");
 }

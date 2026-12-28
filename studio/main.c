@@ -264,12 +264,16 @@ uint32_t studioRoute(uint8_t target) {
     return Skipped;
 }
 
+#include "sink_log.h"
+
 static void health(void) {
     PsmBatteryChargeInfoFields charge={0};
     status.battery_rc=battery_init?battery_init:psmGetBatteryChargeInfoFields(&charge);
     in.power_valid=!status.battery_rc;
     in.battery=charge.battery_charge_percentage;
     in.charging=charge.battery_charging;
+    recordSink(status.battery_rc,&(Supply){.role=charge.usb_power_role,.type=charge.usb_charger_type,
+        .mv=charge.charger_input_voltage_limit,.input=charge.input_current_limit});
     status.volume=status.mute=0;
     status.audio_info_rc=Skipped;
     struct { u32 x,y; } size={0};
@@ -302,10 +306,11 @@ static const char *message(void) {
         if (engine.link.phase==NeedUnplug) return "Unplug USB-C for one second";
         if (!in.enabled) return "Disabled";
         if (!(in.port.status&0x80)) return "Ready for the Studio Display";
-        if (in.port.data!=1) return "Waiting for USB host role";
+        if (in.port.data!=1) return "No USB host yet. Replug if needed.";
         if (in.usb.rc) return "Cannot read USB interfaces";
         if (!displayMatch(&in)) return "Studio Display USB ID not found";
         if (in.policy) return "Waiting for automatic TV policy";
+        if (!initialStatus(&engine,&in.port)) return "Port status blocked. Unplug for 3 seconds.";
         return linkGuard(&in.port) ? linkGuard(&in.port) : "Checking display identity";
     }
     return engine.reason ? engine.reason : "Starting";
@@ -374,7 +379,7 @@ int main(void) {
     if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) status.init_rc=Skipped;
     BootState boot={0};
     in.preference=LeaveSystem;
-    recordWakeEvent("boot_026",status.init_rc,0,0,0,0);
+    recordWakeEvent("boot_027",status.init_rc,0,0,0,0);
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
     bool resumed=false;
@@ -426,7 +431,10 @@ int main(void) {
             recordWakeEvent("first_port",in.port.rc,in.enabled,in.port.status,in.port.dp,displayMatch(&in));
         recordPort(resumed);
         Stage from=engine.stage;
+        Replug prior=engine.replug;
         step(&engine,&in,nowMs());
+        if (prior!=engine.replug)
+            recordWakeEvent("replug",in.port.rc,prior,engine.replug,in.port.status,displayMatch(&in));
         if (resumed || from!=engine.stage)
             recordWakeEvent("stage",0,from,engine.stage,engine.owned,engine.link.retain_tv);
         resumed=false;

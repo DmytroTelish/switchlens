@@ -219,7 +219,7 @@ int main(void) {
         if (fd>=0 || errno!=EEXIST) break;
     }
     if (fd<0) return 0;
-    const char banner[]="Studio Sound 0.1.1 manual session\n";
+    const char banner[]="Studio Sound 0.1.2 manual session\n";
     logging=write(fd,banner,sizeof(banner)-1)==(ssize_t)(sizeof(banner)-1);
     bool ok=logging && live() && runSession();
     recordLab("main_issue=%s monitor_issue=%s power_ack=%08X",

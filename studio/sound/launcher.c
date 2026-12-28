@@ -138,7 +138,9 @@ int main(void) {
             puts("  Keep TV mode on. No game needs to be open yet.");
             puts("  Press X once when ready, then + and go HOME.");
             puts("  Start a game within 90 seconds. Close the host app if prompted.");
-            puts("  Allow 45 seconds for sound, then 30 seconds of quiet playback.");
+            puts("  Allow 45 seconds for audio. The test runs for 30 seconds.");
+            puts("  Listen for left and right pulses, game sound, then both pulses.");
+            puts("  Quiet sounds are boosted. Output is capped at the Lab pulse peak.");
             puts("  Avoid sleep and unplugging until the test has finished.\n");
             if (!t.attempted)
                 puts(t.ready ? "  READY    X  Start one trial" :

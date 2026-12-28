@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <assert.h>
+#include <stdarg.h>
 #include "capture.h"
 #include "pcm.h"
 #include "../../probes/studio-formats/speaker.h"
@@ -7,6 +8,17 @@ static PcmQueue q;
 static uint64_t now;
 static int fault;
 static unsigned claims,stops,releases,packets,pumps,starts;
+static char logRows[32][128];
+static unsigned rows;
+static void recordLab(const char *fmt,...) {
+    assert(rows<32);
+    va_list args;
+    va_start(args,fmt);
+    int n=vsnprintf(logRows[rows],sizeof logRows[rows],fmt,args);
+    va_end(args);
+    assert(n>0 && n<128);
+    rows++;
+}
 static bool live(void) { return fault!=1; }
 static bool foreground(void) { return fault!=6 || now<15; }
 static uint64_t labNow(void) { return now; }
@@ -49,6 +61,59 @@ static bool action(Step s) {
     if (s==Release) releases++;
     return s!=Send || deliver();
 }
+
+// Run the same callback used by USB. A nonzero capture peak and no
+// underruns can still mean every game packet was digital silence.
+static int read24(const uint8_t *p) {
+    int v=p[0]+256*p[1]+65536*p[2];
+    return v>=8388608 ? v-16777216 : v;
+}
+static void outputTrial(void) {
+    fault=0;
+    q=(PcmQueue){0};
+    rows=0;
+    memset(levels,0,sizeof levels);
+    int16_t input[96]={0};
+    int16_t lead[3072]={7905};
+    pcmFeed(lead,1536,&q);
+    uint8_t buf[288];
+    bool left=false,right=false;
+    for (unsigned ms=0;ms<30000;ms++) {
+        // 32 ms queue delay. Start with silence after the transient. Then
+        // feed known values, including the previous run's peak and extremes.
+        for (int i=0;i<48;i++) {
+            input[2*i]=ms<1968?0:ms<2968?1024:ms<3968?7905:INT16_MIN;
+            input[2*i+1]=ms<1968?0:ms<2968?-512:ms<3968?-7905:INT16_MAX;
+        }
+        pcmFeed(input,48,&q);
+        assert(nextGamePacket(buf,48000,ms)==288);
+        assert(q.available==1536 && !q.dropped && !q.silence);
+        for (int i=0;i<48;i++) {
+            int l=read24(buf+6*i),r=read24(buf+6*i+3);
+            assert(l>=-166000 && l<=166000 && r>=-166000 && r<=166000);
+            if (ms<600 || ms>=29400) {
+                unsigned at=ms<600?ms:ms-29400;
+                if (at<300) { assert(!r); if (l>165000) left=true; }
+                else { assert(!l); if (r>165000) right=true; }
+                if (at==599 && i==47) { assert(left && right);left=right=false; }
+            } else if (ms<2000) assert(!l && !r);
+            else if (ms<3000) assert(l==32768 && r==-16384);
+            else if (ms<4000) assert(l>165900 && r==-l);
+            else if (ms<29398) assert(l< -165900 && r>165900);
+            else if (ms==29399 && i==47) assert(!l && !r);
+        }
+    }
+    assert(!rows && !nextGamePacket(buf,48000,30000));
+    reportLevels();
+    assert(rows==32);
+    assert(strstr(logRows[0],"out=opening ms=0 packets=600 nonzero=440"));
+    assert(strstr(logRows[1],"out=game ms=600 packets=400 nonzero=0 peak=0,0"));
+    assert(strstr(logRows[2],"out=game ms=1000 packets=1000 nonzero=0 peak=0,0"));
+    assert(strstr(logRows[3],"nonzero=1000 peak=32768,16384 rms=32768,16384"));
+    assert(strstr(logRows[30],"out=game ms=29000 packets=400 nonzero=400"));
+    assert(strstr(logRows[31],"out=closing ms=29400 packets=600 nonzero=440"));
+    assert(!strcmp(strstr(logRows[0],"peak="),strstr(logRows[31],"peak=")));
+}
 int main(void) {
     ApplicationWait w={.launcher=166,.worker=192};
     assert(sampleApplication(&w,0,0,166)==WaitingApp);
@@ -82,6 +147,7 @@ int main(void) {
     starts=claims=0;
     assert(!trySound() && !starts && !claims && now==90000);
     for (fault=0;fault<9;fault++) {
+        rows=0;
         q=(PcmQueue){0}; now=claims=stops=releases=packets=pumps=0;
         bool ok=trySound();
         assert(ok==(fault==0));
@@ -90,8 +156,15 @@ int main(void) {
         assert(capture_started==(fault!=1 && fault!=2));
         assert(signal_timeout==(fault==4));
         if (fault==4) assert(now==45000);
-        if (!fault) assert(packets==5 && pumps>=7);
+        if (!fault) {
+            assert(packets==5 && pumps>=7);
+            // The first five milliseconds of the reference are zero.
+            // The log must describe those bytes, even with a nonzero input.
+            assert(q.peak==2048 && rows==1);
+            assert(strstr(logRows[0],"packets=5 nonzero=0 peak=0,0 rms=0,0"));
+        }
         if (fault==7 || fault==8) assert(!packets);
     }
-    puts("Audible feed required, 45s silence timeout, 48kHz only and capture teardown passed.");
+    outputTrial();
+    puts("Audible feed required, silence timeout, 48kHz, teardown and 30s reference trial passed.");
 }

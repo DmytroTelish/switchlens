@@ -105,7 +105,7 @@ static Result initialize(void) {
     battery_init=psmInitialize();
     if (!suspended()) time_rc=timeInitialize();
     if (!suspended()) wake_rc=spsmInitialize();
-    record("boot_023",0,time_rc,wake_rc,0,0);
+    recordWakeEvent("boot_023",0,time_rc,wake_rc,0,0);
     in.preference=LeaveSystem;
     return 0;
 }
@@ -216,7 +216,7 @@ static uint32_t perform(LinkAction a,uint8_t b[5],uint8_t pin) {
 
 uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
     uint32_t rc=perform(a,b,pin);
-    record("dp_action",rc,a,pin,engine.link.retain_tv,engine.link.phase);
+    recordWakeEvent("dp_action",rc,a,pin,engine.link.retain_tv,engine.link.phase);
     return rc;
 }
 
@@ -233,9 +233,9 @@ uint32_t studioPolicy(uint8_t value) {
             return Skipped;
     }
     if (suspended()) return Skipped;
-    record("policy_request",0,value,engine.stage,engine.owned,0);
+    recordWakeEvent("policy_request",0,value,engine.stage,engine.owned,0);
     Result rc=suspended()?Skipped:serviceDispatchIn(&omm,10,value);
-    record("policy_result",rc,value,engine.stage,engine.owned,0);
+    recordWakeEvent("policy_result",rc,value,engine.stage,engine.owned,0);
     return rc;
 }
 
@@ -395,7 +395,7 @@ int main(void) {
         Stage from=engine.stage;
         step(&engine,&in,nowMs());
         if (resumed || from!=engine.stage)
-            record("stage",0,from,engine.stage,engine.owned,engine.link.retain_tv);
+            recordWakeEvent("stage",0,from,engine.stage,engine.owned,engine.link.retain_tv);
         resumed=false;
         in.woke=false;
         if (suspended()) continue;

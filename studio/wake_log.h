@@ -10,7 +10,7 @@ static TraceQueue power_log,main_log;
 static unsigned request_flags;
 static Result time_rc=Skipped, wake_rc=Skipped;
 static bool trace_error;
-static void record(const char *name,uint32_t rc,unsigned a,unsigned b,unsigned c,unsigned d) {
+static void recordWakeEvent(const char *name,uint32_t rc,unsigned a,unsigned b,unsigned c,unsigned d) {
     tracePush(&main_log,(TraceRow){nowMs(),current_generation,name,rc,a,b,c,d});
 }
 
@@ -20,7 +20,7 @@ static void recordSetting(bool force) {
     if (suspended()) return;
     Result rc=setsysGetSleepSettings(&cfg);
     unsigned current=wakeSetting(rc,cfg.flags);
-    if (force || current!=prior) record("ac_wake",rc,current,0,0,0);
+    if (force || current!=prior) recordWakeEvent("ac_wake",rc,current,0,0,0);
     prior=current;
 }
 
@@ -38,7 +38,7 @@ static void recordClock(bool resumed) {
     if (resumed) {
         bool same=valid && !rc && !memcmp(&before.source_id,&point.source_id,sizeof(point.source_id));
         uint32_t gap=clockGap(before.time_point,point.time_point,same);
-        record("awake_gap",rc,gap,valid && now-prior<UINT32_MAX?(uint32_t)(now-prior):UINT32_MAX,same,0);
+        recordWakeEvent("awake_gap",rc,gap,valid && now-prior<UINT32_MAX?(uint32_t)(now-prior):UINT32_MAX,same,0);
     }
     valid=!rc;
     before=point;
@@ -52,7 +52,7 @@ static void recordWakeReason(void) {
     u32 raw=0;
     Result rc=wake_rc;
     if (!rc) rc=serviceDispatchOut(spsmGetServiceSession(),2,raw);
-    record("wake_raw",rc,rc?0:raw,0,0,0);
+    recordWakeEvent("wake_raw",rc,rc?0:raw,0,0,0);
 }
 
 static void recordPort(bool force) {
@@ -71,10 +71,10 @@ static void recordPort(bool force) {
     usb=in.usb;
     policy=in.policy;
     policy_rc=in.policy_rc;
-    record("readback",in.policy_rc,policy,p->mode,p->cradle,engine.owned);
-    record("port",p->rc,p->status,p->dp,p->data,p->power.power);
-    record("contract",p->rc,p->allow_input_power,p->power.voltage,p->power.current,p->power.charger);
-    record("display",usb.rc,displayMatch(&in),usb.devices,usb.id,usb.interfaces);
+    recordWakeEvent("readback",in.policy_rc,policy,p->mode,p->cradle,engine.owned);
+    recordWakeEvent("port",p->rc,p->status,p->dp,p->data,p->power.power);
+    recordWakeEvent("contract",p->rc,p->allow_input_power,p->power.voltage,p->power.current,p->power.charger);
+    recordWakeEvent("display",usb.rc,displayMatch(&in),usb.devices,usb.id,usb.interfaces);
 }
 
 static void flushTrace(void) {

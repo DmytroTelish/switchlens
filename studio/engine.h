@@ -19,7 +19,7 @@ typedef struct {
 } Input;
 typedef enum { WatchingPort, Handshaking, SwitchingTV, Playing, Restoring,
                ClearingDP, WaitReplug } Stage;
-typedef enum { NoRestart, CheckSignal, SendStop, WaitIdle } Restart;
+typedef enum { NoRefresh, CheckSignal, WaitHandheld, ConfirmHandheld, ConfirmTV } Refresh;
 typedef enum { NoBaseline, TimingEmpty, ProvenEmpty, SourceStarting, SourceMatched } Replug;
 typedef struct {
     bool tracking, net_gain;
@@ -34,7 +34,7 @@ typedef struct {
     uint64_t started, since, lost, retry, played, last, audio_retry;
     uint64_t wake_until;
     uint16_t wake_side;
-    Restart restart;
+    Refresh refresh;
     Replug replug;
     uint64_t empty_since;
     uint16_t source_side;
@@ -53,8 +53,7 @@ bool discoveryAwake(Engine *e,bool woke,uint64_t ms);
 bool knownSignal(const Port *p);
 bool initialStatus(const Engine *e,const Port *p);
 bool resumeValid(const Engine *e,const Input *in,uint64_t ms);
-bool restartValid(const Engine *e,const Input *in,uint64_t ms);
-uint32_t studioRestart(void);
+bool refreshValid(const Engine *e,const Input *in,uint64_t ms,uint8_t policy);
 uint32_t studioPolicy(uint8_t value);
 uint32_t studioRoute(uint8_t target);
 void step(Engine *e,const Input *in,uint64_t ms);

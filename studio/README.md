@@ -1,6 +1,6 @@
 # Studio Switch
 
-**0.2.7 service trial with the 0.2.6 control app.** Discovery starts as
+**0.2.8 service trial with the 0.2.6 control app.** Discovery starts as
 soon as the OS services are ready. A display connected before boot can
 leave the Switch in USB device mode. In that state it cannot identify the
 display. Unplug for three seconds, then reconnect at HOME. The service
@@ -18,7 +18,7 @@ fails or you disable and re-enable switching, disconnect and reconnect.
 On 0.2.6 the last command result stayed at 0x20 even with no cable
 inserted. The [BM92T status fields](https://github.com/CTCaer/switch-l4t-kernel-4.9/blob/2d0059fd3167a8df756de2aa0489d4aa70a9fc15/drivers/misc/bm92txx.c#L77-L99)
 distinguish that previous abort from a current fault or busy controller.
-0.2.7 permits this specific result only after at least 750 ms with
+Since 0.2.7 the service permits this specific result only after at least 750 ms with
 status 0020 on an empty port, followed by a fresh match on the observed
 5 V host connection. Both preflight reads must still agree. After Enter,
 the result must clear before the service can configure the link. This
@@ -46,26 +46,33 @@ sample or a failed handshake takes the normal recovery path. Synchronous
 service calls can extend recovery. If the direct path cannot start, the
 earlier guarded retry through automatic mode is still available.
 
-On 0.2.4 a second wake reported 1080p and HPD high while both screens
-stayed black. The service now treats an already powered pin C link with
-that signal (`808A` or `818A`) as a candidate for **one link restart**.
-The old command state is discarded. The service requires the same power
-role, PDO, RDO and orientation and a freshly identified Studio Display.
-It tracks the new USB handle, observes the link for at least 250 ms and
-checks again immediately before the stop. A change of device, power,
-mode or ownership, a new sleep or a gap over 500 ms aborts the attempt.
+On 0.2.4 a second wake reported 1080p and a ready signal while both
+screens stayed black. On 0.2.7 the service stopped the retained link.
+The controller then reported busy followed by a fresh rejection during
+[DisplayPort discovery](https://github.com/CTCaer/switch-l4t-kernel-4.9/blob/2d0059fd3167a8df756de2aa0489d4aa70a9fc15/drivers/misc/bm92txx.c#L228-L233).
+The logs cannot identify which component caused that rejection.
 
-With TV selected, the service stops DP once and waits up to one second
-for a fresh insert-only status (`4000`, HPD low). Only then can the usual
-powered reconnect begin, including two seconds of stability, fresh
-capability reads, pin C configuration and a new ready signal. A wake that
-already presents `4000` skips the stop. On a detected failure, the service
-requests Auto if it still owns TV and waits for a replug. HPD can stay low
-after re-entry. Even a new high signal cannot establish that the panel lit.
+In 0.2.8 a retained, powered pin C link with a known ready signal
+(`808A` or `818A`) qualifies for **one video refresh per eligible wake**.
+The service checks the same power contract and orientation, one freshly
+identified Studio Display, and its own TV selection for 250 ms. It
+requests Auto once and waits up to five seconds for a handheld readback.
+Auto gives up ownership. After handheld stays confirmed for another 250 ms,
+the service requests TV once and checks the result. A brief handheld
+picture is expected. Both requests get independent checks of the enable
+flag, USB device, power, link and current mode immediately before dispatch.
+
+The service sends no DisplayPort commands during this refresh. A change
+of partner, power, ownership, a new sleep, a missing ready signal or a
+gap over 500 ms during either stability check cancels it. A synchronous
+mode call can take longer. No TV request follows without a fresh handheld
+check. Allow up to twelve seconds from the TV request for confirmation.
+If recovery is needed the usual Auto cleanup applies only to an owned TV
+request. Only a person watching the panel can confirm a picture.
 
 ## Install and recovery
 
-Save your work. For this service-only update from 0.2.6, replace only
+Save your work. For this service-only update from 0.2.7, replace only
 `atmosphere/contents/4200000000534450/exefs.nsp` from the verified
 `StudioSwitch.zip` in the direct TV wake workflow. Keep the installed
 control app, logs, boot flag and enable preference. Never run the AR
@@ -86,23 +93,20 @@ After a failed attempt, disconnect for at least three seconds before retrying.
 
 ## Field test
 
-1. Connect the powered display before launching Atmosphère. Stay on HOME
-   with a wireless controller. If still handheld after ten seconds at HOME,
-   unplug for three seconds and reconnect once. Allow ten seconds for TV.
-   If it stays handheld, skip sleep and go to step 4. If both screens stay
-   dark, unplug and stop. Leave sleep settings unchanged. Only try the
-   optional sleep checks with a stable picture.
-2. Tap POWER once. Leave the cable attached and wait about ten seconds
-   without touching the console or controller. If both screens are still
-   off, wake the console with POWER. Allow 15 seconds for video to return.
-   The lock screen is expected. If the display stays dark, unplug and stop.
-3. If TV returns and is stable, unlock and hold HOME, then choose Sleep Mode
-   to test a second sleep with the same cable attached. Leave it alone for
-   the same interval. Wake manually only if needed. Allow 15 seconds.
-   Note whether you saw a picture on the external display each time.
+1. Boot unplugged, stay on HOME with a wireless controller and connect
+   the powered display. No startup countdown is required. Leave all
+   system settings unchanged. If still handheld after 15 seconds, skip
+   the sleep checks. If both screens remain black, unplug and stop.
+2. After the picture settles, tap POWER once and keep the cable attached.
+   Leave it alone for ten seconds. Wake manually only if still asleep.
+   Allow up to 15 seconds after waking for video. Unlock when prompted.
+3. If TV returns and is stable, hold HOME and choose Sleep Mode. Repeat
+   the same wake check with the cable still attached. Note whether a
+   handheld picture appeared briefly and whether the display lit up.
+   If TV fails to return, unplug and stop.
 4. Unplug, wait ten seconds and remount in Hekate. Preserve events.csv
    and wake.csv together, plus their earlier files if present. The log
-   cannot see whether a physical screen lit up or detect user intent.
+   cannot see the picture or identify the button used.
 
 ## Wake trace
 
@@ -112,7 +116,7 @@ only stores events in a fixed RAM queue and acknowledges the system. The
 awake main thread flushes after the handshake. An abrupt reset can lose
 unflushed events. A dropped record means the sequence is incomplete.
 
-Look for `boot_027` at service entry, `services` when initialization finishes
+Look for `boot_028` at service entry, `services` when initialization finishes
 and `first_port` on the first port reading. Use the tick differences to
 measure setup time. The first USB match can arrive on a later poll.
 Within a boot sort by generation and then system ticks
@@ -124,7 +128,7 @@ evidence.
 
 | Event | a | b | c | d |
 |---|---|---|---|---|
-| boot_027 | reserved | reserved | reserved | reserved |
+| boot_028 | reserved | reserved | reserved | reserved |
 | services | startup step (10 ready) | retries | clock init result | wake service init result |
 | first_port | enabled | controller status | DP status | USB match |
 | power_words | reported PDO | reported RDO | controller status | DP status |
@@ -141,8 +145,8 @@ evidence.
 | wake_pd | prior link PDO | prior link RDO | sampled PDO | sampled RDO |
 | display | matching device | device count | transient USB ID | interface count |
 | dp_action | LinkAction number | pin | holding TV | LinkPhase number |
-| dp_restart | post-wake USB ID | triggering status | triggering DP status | restart state |
-| policy_request, policy_result | requested policy | stage | ownership | reserved |
+| refresh | prior phase | next phase | controller status | DP status |
+| policy_request, policy_result | requested policy | stage | ownership | refresh phase |
 | stage | from | to | ownership | holding TV |
 | dropped | queue number | lost events | reserved | reserved |
 
@@ -153,10 +157,13 @@ to six sink diagnostics per boot on the five-second health timer. An offer
 read requires independent confirmation of USB PD input. A cached offer
 cannot prove partner identity or establish that a role change would work.
 
-For a retained link, check the `dp_restart` result, then look for a new
-`port` sample with DP 16384, the six `dp_action` operations and finally
-DP 32906 or 33162 before stage 3. A zero restart result confirms only
-that the stop write succeeded. A skipped write has result 7FFFFFFF.
+For a retained powered link, refresh phases are 0 inactive, 1 checking TV,
+2 waiting for handheld, 3 confirming handheld and 4 waiting for TV.
+Look for an Auto request in phase 1, a handheld readback, a TV request
+in phase 3 and a new owned TV readback followed by stage 3. Check both
+policy results. There should be no `dp_action` or `dp_restart` on that
+path. A wake with insert-only status (`4000`) still uses the six link
+operations while holding TV.
 
 PSC states 2 and 3 prepare for sleep, 4 and 1 prepare to wake, 0 is Awake,
 and 5 prepares for shutdown. The AC flag is bit 1 of the

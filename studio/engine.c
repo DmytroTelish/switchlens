@@ -59,7 +59,7 @@ static void audio(Engine *e,const Input *in,bool release,uint64_t ms) {
 }
 
 static void release(Engine *e,const Input *in,uint64_t ms,const char *why) {
-    e->restart=NoRestart;
+    e->refresh=NoRefresh;
     if (e->stage==Playing) e->played=ms-e->started;
     if (e->link.retain_tv) {
         e->link.retain_tv=false;
@@ -113,10 +113,9 @@ static bool poweredTV(const Engine *e,const Input *in) {
 }
 
 bool resumeValid(const Engine *e,const Input *in,uint64_t ms) {
-    return e->stage==Handshaking && e->restart==NoRestart && e->link.retain_tv && !e->link.interrupted &&
+    return e->stage==Handshaking && e->refresh==NoRefresh && e->link.retain_tv && !e->link.interrupted &&
         ms-e->since<10000 && actionFresh(e->link.last_tick,ms) &&
-        // A late stop error can arrive during idle confirmation or even
-        // on the final independent sample for ReadBefore or Enter.
+        // Require a clean result before ordinary insert-only wake commands.
         (e->link.attempted || !(in->port.status&0x70)) &&
         poweredTV(e,in) && same(e,in);
 }
@@ -176,7 +175,7 @@ static bool invalidReady(const LinkTest *t,const Port *p) {
 }
 
 // On 0.2.4 HPD stayed asserted after sleep while both screens were dark.
-// This identifies a restart candidate. It cannot confirm a visible image.
+// This identifies a refresh candidate. It cannot confirm a visible image.
 static bool retainedSignal(const Engine *e,const Input *in) {
     const Port *p=&in->port;
     return e->link.require_c && e->link.pin==4 &&
@@ -184,56 +183,102 @@ static bool retainedSignal(const Engine *e,const Input *in) {
         knownSignal(p);
 }
 
-// Only the synchronous stop call may pass this preflight. The old DP
-// session is disarmed and the normal link command path remains blocked.
-bool restartValid(const Engine *e,const Input *in,uint64_t ms) {
-    const LinkTest *t=&e->link;
-    return e->stage==Handshaking && e->restart==SendStop && !e->sleeping &&
-        t->retain_tv && t->interrupted && !t->attempted && t->phase==Finished &&
-        ms-e->since>=250 && ms-e->since<10000 && actionFresh(t->last_tick,ms) &&
-        poweredTV(e,in) && in->usb.id==e->usb_id && retainedSignal(e,in);
+// An active, already powered link rejected rediscovery after Stop on
+// 0.2.7. Leave DP alone and refresh only our own video policy, once.
+static bool refreshLink(const Engine *e,const Input *in) {
+    return in->enabled && !in->sleeping && !in->policy_rc && !in->port.cradle &&
+        displayMatch(in) && in->usb.id==e->usb_id && in->port.allow_input_power &&
+        in->port.power.power==1 && in->port.power.current &&
+        (in->port.status&0x800)==e->wake_side && retainedSignal(e,in);
 }
 
-static void restartTV(Engine *e,const Input *in,uint64_t ms) {
+// Also used on a separate platform sample immediately before each write.
+bool refreshValid(const Engine *e,const Input *in,uint64_t ms,uint8_t policy) {
+    const LinkTest *t=&e->link;
+    if (e->stage!=Handshaking || e->sleeping || !t->retain_tv || !t->interrupted ||
+        t->attempted || t->phase!=Finished || ms-e->since>=10000 ||
+        !actionFresh(t->last_tick,ms) || !refreshLink(e,in)) return false;
+    if (policy==0)
+        return e->refresh==CheckSignal && ms-e->since>=250 && poweredTV(e,in);
+    return policy==2 && e->refresh==ConfirmHandheld && !e->owned &&
+        !in->policy && !in->port.mode && ms-t->since>=250;
+}
+
+static void refreshTV(Engine *e,const Input *in,uint64_t ms) {
     LinkTest *t=&e->link;
-    const Port *p=&in->port;
-    if (!actionFresh(t->last_tick,ms) || ms-e->since>=10000 ||
-        !poweredTV(e,in) || !same(e,in) || (p->status&0x70)) {
-        release(e,in,ms,"TV restart interrupted");
+    // A synchronous Auto call took 565 ms on hardware. No write is
+    // authorized from its return alone. Start a fresh stability window
+    // only after observing Auto and handheld together.
+    if (!refreshLink(e,in) || ms-e->since>=10000 ||
+        (e->refresh!=WaitHandheld && !actionFresh(t->last_tick,ms))) {
+        release(e,in,ms,"Video refresh interrupted");
         return;
     }
     t->last_tick=ms;
-    if (e->restart==CheckSignal) {
-        if (!retainedSignal(e,in)) {
-            release(e,in,ms,"TV signal changed after wake");
+    if (e->refresh==CheckSignal) {
+        if (!poweredTV(e,in)) {
+            release(e,in,ms,"TV ownership changed");
             return;
         }
         if (ms-e->since<250) return;
-        e->restart=SendStop;
-        uint32_t rc=studioRestart();
-        e->restart=WaitIdle;
+        if (!refreshValid(e,in,ms,0)) {
+            release(e,in,ms,"Auto check failed");
+            return;
+        }
+        e->restore_rc=studioPolicy(0);
+        ++e->restores;
+        if (e->restore_rc) {
+            release(e,in,ms,"Auto request failed");
+            return;
+        }
+        // After accepted Auto, a later TV owner is no longer ours.
+        e->owned=false;
+        e->refresh=WaitHandheld;
         t->since=ms;
-        if (rc) release(e,in,ms,"TV restart stop failed");
+        e->reason="Waiting for handheld mode";
         return;
     }
-    // A successful command alone is insufficient. Require a new sample
-    // with DP disabled and HPD low. Never retry the stop on timeout.
-    if (e->restart!=WaitIdle || ms-t->since>=1000) {
-        release(e,in,ms,"TV restart idle timeout");
+    if (in->policy || e->owned || in->port.mode>1) {
+        release(e,in,ms,"External mode owner");
         return;
     }
-    if (ms-t->since<100 || linkResumeGuard(p)) return;
-    e->restart=NoRestart;
-    *t=(LinkTest){.phase=WaitHost,.last_tick=ms,.require_c=true,.retain_tv=true};
-    e->reason="Rebuilding TV link after wake";
-    linkStep(t,p,ms,false,false);
+    if (e->refresh==WaitHandheld) {
+        if (ms-t->since>=5000) {
+            release(e,in,ms,"Handheld mode timeout");
+            return;
+        }
+        if (in->port.mode) return;
+        e->refresh=ConfirmHandheld;
+        t->since=ms;
+        e->reason="Checking powered display in handheld";
+        return;
+    }
+    if (in->port.mode || e->refresh!=ConfirmHandheld) {
+        release(e,in,ms,"Handheld mode changed");
+        return;
+    }
+    if (ms-t->since<250) return;
+    if (!refreshValid(e,in,ms,2)) {
+        release(e,in,ms,"TV refresh check failed");
+        return;
+    }
+    e->tv_rc=studioPolicy(2);
+    e->owned=e->tv_rc!=Skipped;
+    e->restores=0;
+    if (e->tv_rc) {
+        release(e,in,ms,"TV refresh failed");
+        return;
+    }
+    t->retain_tv=false;
+    e->refresh=ConfirmTV;
+    stage(e,SwitchingTV,ms,"Waiting for refreshed TV mode");
 }
 
 static void resumeTV(Engine *e,const Input *in,uint64_t ms) {
     LinkTest *t=&e->link;
     const Port *p=&in->port;
-    if (e->restart!=NoRestart) {
-        restartTV(e,in,ms);
+    if (e->refresh!=NoRefresh) {
+        refreshTV(e,in,ms);
         return;
     }
     if (!resumeValid(e,in,ms) || (t->phase<=Armed && linkResumeGuard(p)) ||
@@ -298,7 +343,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
                 e->link=(LinkTest){.phase=Finished,.last_tick=ms,.require_c=true,.retain_tv=true,
                     .interrupted=true,.ready_seen=true,.pin=4,.side=e->wake_side,
                     .initial_role=p->power.power,.pdo=p->power.pdo,.rdo=p->power.rdo};
-                e->restart=CheckSignal;
+                e->refresh=CheckSignal;
                 stage(e,Handshaking,ms,"Checking existing TV signal");
                 return;
             }
@@ -395,6 +440,11 @@ void step(Engine *e,const Input *in,uint64_t ms) {
         break;
     case SwitchingTV:
     case Playing:
+        if (e->refresh==ConfirmTV && (!refreshLink(e,in) || in->port.mode>1 ||
+                                     ms-e->since>=12000)) {
+            release(e,in,ms,"TV refresh unconfirmed");
+            break;
+        }
         if (!e->owned) {
             release(e,in,ms,"Policy changed");
             break;
@@ -415,6 +465,7 @@ void step(Engine *e,const Input *in,uint64_t ms) {
             release(e,in,ms,"Policy changed");
         } else if (e->stage==SwitchingTV) {
             if (p->mode==1) {
+                e->refresh=NoRefresh;
                 e->started=ms;
                 stage(e,Playing,ms,"TV mode confirmed");
             } else if (ms-e->since>=12000) release(e,in,ms,"TV mode timeout");

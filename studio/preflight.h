@@ -12,9 +12,9 @@ static bool readFresh(Input *check) {
     return !suspended() && !check->policy_rc && !check->port.cradle &&
         actionFresh(engine.last,nowMs());
 }
-static bool freshRestart(void) {
+static bool freshRefresh(uint8_t policy) {
     Input check;
-    return readFresh(&check) && restartValid(&engine,&check,nowMs());
+    return readFresh(&check) && refreshValid(&engine,&check,nowMs(),policy);
 }
 static bool fresh(Port *p) {
     Input check;

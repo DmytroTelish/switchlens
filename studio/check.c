@@ -6,7 +6,7 @@
 #include "contract.h"
 #include <assert.h>
 
-typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes,link_calls,restarts; bool active; } Counts;
+typedef struct { unsigned dp_commands,tv_requests,restores,exits,route_changes,link_calls,refreshes; bool active; } Counts;
 static Counts c;
 static Engine e;
 static Input in;
@@ -26,7 +26,12 @@ uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
     if (a==ExitDP) { c.exits++; in.port.dp=0x4000; }
     return 0;
 }
+static bool refreshSample(uint8_t value);
 uint32_t studioPolicy(uint8_t value) {
+    if (e.refresh!=NoRefresh) {
+        if (!refreshSample(value)) return Skipped;
+        if (value==2) ++c.refreshes;
+    }
     if (value==2) {
         c.tv_requests++;
         if (reject==2) return 42;
@@ -34,7 +39,8 @@ uint32_t studioPolicy(uint8_t value) {
         assert(value==0);
         c.restores++;
         if (reject==3 && c.restores==1) return 41;
-        in.port.mode=0;
+        if (reject==6) return 0; // Auto call returned, TV policy persists
+        if (reject!=7) in.port.mode=0;
     }
     in.policy=value;
     return 0;
@@ -86,7 +92,7 @@ static void connectedBoot(void) {
         advance(2000);
         assert(!c.link_calls && !c.tv_requests);
         advance(1200);
-        assert(c.tv_requests==1 && c.dp_commands==3 && !c.restarts);
+        assert(c.tv_requests==1 && c.dp_commands==3 && !c.refreshes);
         in.port.mode=1; advance(5000);
         assert(c.active && e.owned && c.tv_requests==1 && !c.route_changes);
         detach(); assert(!in.policy && !e.owned && c.restores==1 && !c.exits);
@@ -119,10 +125,10 @@ static void connectedBoot(void) {
             case 15: in.port.status|=8; break;
         }
         advance(18000);
-        assert(!c.link_calls && !c.tv_requests && !c.restores && !c.restarts);
+        assert(!c.link_calls && !c.tv_requests && !c.restores && !c.refreshes);
     }
     reset(); plug(); reject=1; advance(15000); reject=0; advance(12000);
-    assert(c.dp_commands==1 && !c.tv_requests && !c.restarts);
+    assert(c.dp_commands==1 && !c.tv_requests && !c.refreshes);
     detach(); plug(); game();
     // A busy boot can delay a sample. Count only fresh observations.
     reset(); plug(); advance(1650); tick+=900; advance(1900);
@@ -381,7 +387,7 @@ static void directWake(void) {
 static unsigned readyWake(void) {
     resumeSession(); in.usb.id=27;
     advance(50); in.woke=false; advance(6000);
-    assert(c.active && c.tv_requests==1 && !c.restores && c.dp_commands==6 && !c.restarts);
+    assert(c.active && c.tv_requests==1 && !c.restores && c.dp_commands==6 && !c.refreshes);
     unsigned calls=c.link_calls;
     in.sleeping=true; advance(38900);
     assert(!c.restores && c.link_calls==calls && !c.route_changes);
@@ -394,23 +400,28 @@ static void retainedSignal(void) {
     advance(50); in.woke=false;
     assert(in.policy==2 && !c.restores && e.owned && !c.active);
     assert(e.usb_id==34 && !e.wake_until && !resumeValid(&e,&in,tick));
-    advance(200); assert(!c.active && !c.restarts);
+    advance(200); assert(!c.active && !c.refreshes);
     advance(50);
-    assert(!c.active && c.restarts==1 && c.link_calls==calls && !c.restores);
-    advance(2000);
-    assert(!c.active && c.link_calls==calls && in.policy==2);
-    advance(3500);
-    assert(c.active && e.owned && !e.trend.net_gain && e.link.attempted);
-    assert(!e.link.retain_tv && c.link_calls==calls+6 && c.restarts==1);
+    // 0.2.7 got a fresh rejection after tearing down a good powered
+    // session. Keep the link untouched through Auto, handheld and TV.
+    assert(!c.active && !c.refreshes && c.link_calls==calls && c.restores==1);
+    assert(!in.policy && !in.port.mode && !e.owned && in.port.dp==0x808a);
+    tick+=565; // Observed synchronous Auto call duration.
+    advance(250); assert(c.tv_requests==1 && !c.active);
+    advance(50); assert(c.tv_requests==2 && in.policy==2 && !c.active);
+    tick+=4341; // Observed synchronous TV call duration.
+    in.port.mode=1; advance(5000);
+    assert(c.active && e.owned && !e.trend.net_gain && !e.link.attempted);
+    assert(!e.link.retain_tv && c.link_calls==calls && !c.exits);
     in.sleeping=true; advance(5000);
     in.sleeping=false; in.woke=true; in.port.dp=0x818a; in.usb.id++;
-    advance(50); in.woke=false; advance(6000);
-    assert(c.active && e.usb_id==35 && !c.restores && c.tv_requests==1);
-    assert(c.restarts==2 && c.link_calls==calls+12);
+    advance(50); in.woke=false; advance(600); in.port.mode=1; advance(6000);
+    assert(c.active && e.usb_id==35 && c.restores==2 && c.tv_requests==3);
+    assert(c.refreshes==2 && c.link_calls==calls);
     detach();
-    assert(c.link_calls==calls+12 && c.restores==1 && !in.policy && !c.route_changes);
+    assert(c.link_calls==calls && c.restores==3 && !in.policy && !c.route_changes);
     plug(); advance(3200); in.port.mode=1; advance(1800);
-    assert(c.active && c.tv_requests==2);
+    assert(c.active && c.tv_requests==4);
 
     for (int k=0;k<21;k++) {
         calls=readyWake();
@@ -441,18 +452,18 @@ static void retainedSignal(void) {
         }
         advance(25000);
         assert(!e.owned && !c.active && c.tv_requests==1 && !c.route_changes);
-        assert(!c.restarts && c.link_calls==calls && c.restores==(k==14 || k==15 ? 0u:1u));
+        assert(!c.refreshes && c.link_calls==calls && c.restores==(k==14 || k==15 ? 0u:1u));
     }
-    calls=readyWake(); advance(1000); in.enabled=false; advance(5000);
+    calls=readyWake(); advance(400); in.enabled=false; advance(5000);
     assert(!c.active && c.restores==1 && c.link_calls==calls);
     readyWake(); advance(100); detach();
     assert(!e.owned && c.restores==1 && !c.exits);
     // A later wake can still require a fresh negotiation.
-    readyWake(); advance(5000); assert(c.active && c.restarts==1);
+    readyWake(); advance(650); in.port.mode=1; advance(5000); assert(c.active && c.refreshes==1);
     in.sleeping=true; advance(5000);
     in.sleeping=false; in.woke=true; in.port.dp=0x4000; in.usb.id++;
     advance(50); in.woke=false; advance(5000);
-    assert(c.active && c.dp_commands==12 && !c.restores && c.tv_requests==1 && c.restarts==1);
+    assert(c.active && c.dp_commands==9 && c.restores==1 && c.tv_requests==2 && c.refreshes==1);
     // An enabled signal alone cannot bridge a source-to-sink role change.
     resumeSession(); in.port.dp=0x808a;
     advance(50); in.woke=false; advance(25000);
@@ -665,7 +676,7 @@ static void replugTests(void) {
     in.usb.devices=1; in.usb.id=4; advance(2000); assert(!c.link_calls);
     advance(100); assert(c.link_calls==2 && c.dp_commands==1 && !c.tv_requests);
     in.port.status=0x9e80; advance(1200);
-    assert(c.link_calls==6 && c.tv_requests==1 && !c.restarts);
+    assert(c.link_calls==6 && c.tv_requests==1 && !c.refreshes);
     in.port.mode=1; advance(1000); assert(c.active);
     detach(); assert(c.restores==1);
 
@@ -714,16 +725,15 @@ static void replugTests(void) {
     assert(c.link_calls==4); in.port.status=0x9680; advance(1200);
     assert(c.tv_requests==1);
 }
-// Exercise the actual independent sample before the simulated stop write.
-// A stop can fail, leave HPD high, or take time to reach insert-only.
-uint32_t studioRestart(void) {
+// Use the actual independent preflight on both refresh policy calls.
+static bool refreshSample(uint8_t value) {
     observed=in;
     switch (reject) {
         case 20: observed.usb.id++; break;
         case 21: observed.port.power.rdo++; break;
         case 22: observed.port.status^=0x800; break;
-        case 23: observed.policy=0; break;
-        case 24: observed.port.mode=0; break;
+        case 23: observed.policy=value; break;
+        case 24: observed.port.mode=value==2; break;
         case 25: observed.port.cradle=1; break;
         case 26: observed.port.allow_input_power=false; break;
         case 27: observed.port.status|=0x2000; break;
@@ -737,84 +747,88 @@ uint32_t studioRestart(void) {
         case 35: tick+=501; break;
         case 36: quiet=true; break;
     }
-    bool ok=freshRestart();
+    bool ok=freshRefresh(value);
     quiet=false;
-    if (!ok) return Skipped;
-    ++c.restarts;
-    if (reject==6) return 41;
-    if (reject!=7) in.port.dp=0x4000;
-    return 0;
+    return ok;
 }
 
-static void restartFailures(void) {
-    for (int k=20;k<=36;k++) {
+static void refreshFailures(void) {
+    for (unsigned leg=0;leg<2;leg++) for (unsigned k=20;k<=36;k++) {
         unsigned calls=readyWake();
+        if (leg) { advance(400); in.woke=false; assert(c.restores==1 && !e.owned); }
         reject=k; advance(15000);
-        assert(!c.active && !e.owned && !c.restarts && c.link_calls==calls);
-        // A policy or cradle change on the action sample permanently
-        // transfers ownership, even if the next sample says TV again.
+        assert(!c.active && !e.owned && !c.refreshes && c.link_calls==calls);
         assert(c.tv_requests==1 && !c.exits && !c.route_changes);
-        assert(c.restores==(k==23 || k==25 ? 0u:1u));
+        assert(c.restores==(!leg && (k==23 || k==25) ? 0u:1u));
     }
-    for (int k=0;k<19;k++) {
+    for (int k=0;k<22;k++) {
         unsigned calls=readyWake();
-        reject=k==0?6:7;
-        advance(300); in.woke=false;
-        assert(c.restarts==1 && !c.active && !c.restores && in.policy==2);
+        if (k==0) reject=6;
+        if (k==1) reject=7;
+        advance(400); in.woke=false;
+        assert(c.restores==1 && !c.active && !e.owned);
         switch (k) {
-            case 0: break; // Stop returned an error.
-            case 1: break; // Stop returned success but HPD stayed high.
+            case 0: break;
+            case 1: break;
             case 2: in.port.dp=0x800a; break;
-            case 3: in.port.dp=0x4000; in.port.status|=0x2000; break;
+            case 3: in.port.status|=0x2000; break;
             case 4: in.usb.id++; break;
             case 5: in.port.power.rdo++; break;
             case 6: in.port.power.pdo++; break;
             case 7: in.port.status^=0x800; break;
-            case 8: in.port.status|=0x10; break;
+            case 8: in.port.status|=0x60; break;
             case 9: in.enabled=false; break;
             case 10: tick+=501; break;
-            case 11: in.sleeping=true; advance(500); assert(!c.restores);
+            case 11: in.sleeping=true; advance(500); assert(c.restores==1);
                      in.sleeping=false; in.woke=true; break;
             case 12: in.port.cradle=1; break;
             case 13: in.policy=1; break;
             case 14: in.port.allow_input_power=false; break;
             case 15: in.port=(Port){0}; in.usb=(UsbMatch){0}; break;
-            case 16: in.port.dp=0x4000; advance(1500); in.usb.id++; break;
-            case 17: in.port.dp=0x4000; advance(1500); in.port.dp=0x808a; break;
-            case 18: in.port.dp=0x4000; advance(300); in.port.status|=0x10; break;
+            case 16: in.port.dp=0x4000; break;
+            case 17: in.port.dp=0xffff; break;
+            case 18: in.port.power.current=0; break;
+            case 19: in.policy=2; break;
+            case 20: in.port.mode=1; break;
+            case 21: in.port.rc=41; break;
         }
         advance(25000);
         assert(!e.owned && !c.active && !c.exits && !c.route_changes);
-        assert(c.link_calls==calls && c.restarts==1 && c.tv_requests==1);
-        assert(c.restores==(k==12 || k==13 ? 0u:1u));
+        assert(c.link_calls==calls && !c.refreshes && c.tv_requests==1 && c.restores==1);
     }
-    // Even late idle cannot re-arm a timed-out exit.
-    unsigned calls=readyWake(); reject=7; advance(1400);
-    in.port.dp=0x4000; advance(24000);
-    assert(!c.active && c.restarts==1 && c.restores==1 && c.link_calls==calls);
-    // Give a transient busy controller time to finish the stop.
-    readyWake(); reject=7; advance(300); in.port.status|=0x2000; advance(300);
-    in.port.status&=~0x2000; in.port.dp=0x4000; advance(5000);
-    assert(c.active && c.restarts==1 && c.tv_requests==1 && !c.restores);
-    // A missed or invalid HPD reading must not count as a successful restart.
-    for (int k=0;k<2;k++) {
-        readyWake(); reject=k?8:5; advance(16000);
-        assert(!e.owned && !c.active && c.restarts==1 && c.restores==1 && !c.exits);
+    unsigned calls=readyWake(); reject=7; advance(1100); // delayed handheld
+    assert(!c.active && c.tv_requests==1 && !in.policy && in.port.mode);
+    in.port.mode=0; advance(250); assert(c.tv_requests==1);
+    advance(50); assert(c.tv_requests==2 && c.refreshes==1);
+    advance(15000); // TV never confirmed, restore Auto once
+    assert(!c.active && !e.owned && c.restores==2 && c.link_calls==calls);
+    calls=readyWake(); reject=3; advance(20000); // first Auto call failed
+    assert(!c.active && !e.owned && !c.refreshes && c.restores==2 && c.link_calls==calls);
+    calls=readyWake(); reject=2; advance(20000); // TV request failed
+    assert(!c.active && !e.owned && c.refreshes==1 && c.restores==1 && c.link_calls==calls);
+    calls=readyWake(); advance(300); tick+=5001; advance(20000);
+    assert(!c.active && !e.owned && !c.refreshes && c.link_calls==calls);
+    // Changes after TV request but before readback still invalidate the test.
+    for (unsigned k=0;k<5;k++) {
+        calls=readyWake(); advance(600);
+        assert(c.refreshes==1 && !c.active);
+        in.port.mode=1;
+        if (k==0) in.port.status|=0x60;
+        if (k==1) in.usb.id++;
+        if (k==2) in.port.power.rdo++;
+        if (k==3) in.port.cradle=1;
+        if (k==4) in.port.allow_input_power=false;
+        advance(15000);
+        assert(!c.active && !e.owned && !c.exits && c.link_calls==calls && c.refreshes==1);
+        assert(c.restores==(k==3?1u:2u));
     }
-    // Invalid high bits must not buy 200 ms of signal stability.
-    readyWake();
-    for (int n=0;n<100 && e.link.phase!=Watching;n++) advance(50);
-    assert(e.link.phase==Watching);
-    in.port.dp=0xffff; advance(200); in.port.dp=0x808a; advance(50);
-    assert(!c.active);
-    advance(5000); assert(!e.owned && c.restores==1 && !c.exits);
 }
 static void adapter(void) {
     Port p={0};
     resumeSession();advance(2050);
     observed=in;
     assert(sampleFresh(&p));
-    assert(!freshRestart());
+    assert(!freshRefresh(0) && !freshRefresh(2));
     assert(linkCanAct(&e.link,&p,ReadBefore,0));
     observed.port.status|=0x10;
     assert(!sampleFresh(&p));
@@ -859,6 +873,6 @@ int main(void) {
     s.power_rc=0; s.battery_rc=1; assert(!reportsCharging(&s));
     s.battery_rc=0; s.charging=false; assert(!reportsCharging(&s));
     startupTests(); powerEvents(); replugTests(); sinkTrace();
-    connectedBoot(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); restartFailures(); adapter();
-    puts("Passed startup, sink logging, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, guarded restart, audio and power tests.");
+    connectedBoot(); identity(); recovery(); audio(); glitches(); power(); poweredWake(); directWake(); retainedSignal(); refreshFailures(); adapter();
+    puts("Passed startup, sink logging, replug replay, attached boot, identity, negotiation, 30 simulated minutes, unplug, ownership, stale samples, PSC retries, sleep, powered retry, one-shot video refresh, audio and power tests.");
 }

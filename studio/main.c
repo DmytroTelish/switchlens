@@ -207,14 +207,6 @@ static UsbMatch identify(void) {
 
 static const u8 stop_dp[]={5,0x3b,0x3b};
 
-uint32_t studioRestart(void) {
-    uint32_t rc=Skipped;
-    if (freshRestart() && !suspended())
-        rc=i2csessionSendAuto(&chip,stop_dp,sizeof(stop_dp),I2cTransactionOption_All);
-    recordWakeEvent("dp_restart",rc,engine.usb_id,in.port.status,in.port.dp,engine.restart);
-    return last_io=rc;
-}
-
 static uint32_t perform(LinkAction a,uint8_t b[5],uint8_t pin) {
     Port p={0};
     if (!fresh(&p) || !linkCanAct(&engine.link,&p,a,pin) || suspended()) {
@@ -244,7 +236,9 @@ uint32_t linkPerform(LinkAction a,uint8_t b[5],uint8_t pin) {
 uint32_t studioPolicy(uint8_t value) {
     if (suspended()) return Skipped;
     Port p={0};
-    if (value==2) {
+    if (engine.refresh!=NoRefresh) {
+        if (option(ENABLE_PATH)!=1 || !freshRefresh(value)) return Skipped;
+    } else if (value==2) {
         if (!freshTV()) return Skipped;
     } else {
         uint8_t before=255;
@@ -252,9 +246,9 @@ uint32_t studioPolicy(uint8_t value) {
             return Skipped;
     }
     if (suspended()) return Skipped;
-    recordWakeEvent("policy_request",0,value,engine.stage,engine.owned,0);
+    recordWakeEvent("policy_request",0,value,engine.stage,engine.owned,engine.refresh);
     Result rc=suspended()?Skipped:serviceDispatchIn(&omm,10,value);
-    recordWakeEvent("policy_result",rc,value,engine.stage,engine.owned,0);
+    recordWakeEvent("policy_result",rc,value,engine.stage,engine.owned,engine.refresh);
     return rc;
 }
 
@@ -379,7 +373,7 @@ int main(void) {
     if (!hosversionAtLeast(23,0,0) || hosversionAtLeast(24,0,0)) status.init_rc=Skipped;
     BootState boot={0};
     in.preference=LeaveSystem;
-    recordWakeEvent("boot_027",status.init_rc,0,0,0,0);
+    recordWakeEvent("boot_028",status.init_rc,0,0,0,0);
     uint64_t next_config=0,next_health=0,next_publish=0,next_event=0;
     unsigned last_change=UINT32_MAX;
     bool resumed=false;
@@ -432,7 +426,10 @@ int main(void) {
         recordPort(resumed);
         Stage from=engine.stage;
         Replug prior=engine.replug;
+        Refresh before=engine.refresh;
         step(&engine,&in,nowMs());
+        if (before!=engine.refresh)
+            recordWakeEvent("refresh",in.port.rc,before,engine.refresh,in.port.status,in.port.dp);
         if (prior!=engine.replug)
             recordWakeEvent("replug",in.port.rc,prior,engine.replug,in.port.status,displayMatch(&in));
         if (resumed || from!=engine.stage)

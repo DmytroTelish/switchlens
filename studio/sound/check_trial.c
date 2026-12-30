@@ -120,72 +120,51 @@ static void liveVolume(void) {
     for (int i=0;i<3072;i+=2) { input[i]=INT16_MAX;input[i+1]=INT16_MIN; }
     pcmFeed(input,1536,&q);
     playMode=true;
+    setMix((SoundSettings){100,false});
     resetOutput();
     uint8_t buf[288];
     unsigned last=0;
-    for (unsigned ms=0;ms<1000;ms++) {
-        if (ms==50) setVolume(100);
-        if (ms==400) setVolume(0);
-        if (ms==550) setVolume(50);
-        if (ms==800) setVolume(25);
+    for (unsigned ms=0;ms<3000;ms++) {
+        if (ms==2100) setVolume(80);
+        if (ms==2150) setMix((SoundSettings){100,true});
+        if (ms==2200) setVolume(0);
+        if (ms==2250) setVolume(101);
+        if (ms==2300) setVolume(10);
         pcmFeed(input,48,&q);
         assert(nextGamePacket(buf,48000,ms)==288);
         int l=read24(buf),r=read24(buf+3);
-        assert(l>=0 && l<=664000 && r<=0 && r>=-664000);
-        if (ms>=5 && ms<50) assert(l>165900 && l<=166000);
-        if (ms>=50 && ms<400) assert((unsigned)l>=last && (unsigned)l-last<=3400);
-        if (ms==399) assert(l>663900);
-        if (ms>=400 && ms<550) assert(!l && !r);
-        if (ms==799) assert(l>331900 && l<=332000);
-        if (ms>=800) assert(l>165900 && l<=166000);
+        assert(l>=0 && l<=6640000 && r<=0 && r>=-6640000);
+        if (ms>4 && ms<2100) assert((unsigned)l>=last && (unsigned)l-last<=3400);
+        if (ms>=1950 && ms<2100) assert(l>6639000 && r< -6639000);
+        if (ms>=2100 && ms<2150) assert(l>5311000 && l<=5312000);
+        if (ms>=2150 && ms<2300) assert(!l && !r);
+        if (ms>=2300 && ms<2500) assert(l>0 && (unsigned)l-last<=3400);
+        if (ms>=2500) assert(l>663900 && l<=664000);
         last=(unsigned)l;
     }
+    assert(fullMs==151 && mutedMs==150);
     assert(q.available==1536 && !q.silence);
     unsigned offsets[]={29400,30000,180000,3600000,43199997};
     for (unsigned i=0;i<5;i++) {
         pcmFeed(input,48,&q);
         assert(nextGamePacket(buf,48000,offsets[i])==288);
-        assert(read24(buf)>165900 && read24(buf+3)<-165900);
+        assert(read24(buf)>663900 && read24(buf+3)<-663900);
     }
     assert(nextGamePacket(buf,48000,43199999)==288);
     assert(!read24(buf+282) && !read24(buf+285));
     assert(!nextGamePacket(buf,48000,43200000));
     assert(!levels[0].packets && !levels[31].packets);
-    assert(levels[1].packets==1000 && levels[1].nonzero==850);
+    assert(levels[1].packets==1000 && levels[1].nonzero==1000 && levels[3].nonzero==850);
 }
-// Exercise the real PCM16 -> packed PCM24 path with run 004's
-// measured input peak. Changing boost must never bypass mute or ramp.
-static void boostPlayback(void) {
-    const int want[]={663996,1327992,2655984,5311968};
+// The diagnostic must retain its original, quieter maximum.
+static void diagnosticMaximum(void) {
     int16_t input[3072];
     for (int i=0;i<3072;i+=2) { input[i]=8091;input[i+1]=-8091; }
     q=(PcmQueue){0};
     pcmFeed(input,1536,&q);
     uint8_t buf[288];
-    playMode=true;
-    setMix((SoundSettings){100,false,0});
-    resetOutput();
-    int last=0;
-    for (unsigned ms=0;ms<4100;ms++) {
-        if (!(ms%1000) && ms<4000) setMix((SoundSettings){100,false,ms/1000});
-        if (ms==4000) setMix((SoundSettings){100,true,3});
-        if (ms==4020) setMix((SoundSettings){0,false,3});
-        if (ms==4040) setMix((SoundSettings){100,false,4});
-        if (ms==4060) setMix((SoundSettings){100,false,3});
-        pcmFeed(input,48,&q);
-        assert(nextGamePacket(buf,48000,ms)==288);
-        int l=read24(buf),r=read24(buf+3);
-        assert(l>=0 && l<=5312000 && l==-r);
-        if (ms>3 && ms<4000) assert(l>=last && l-last<=3400);
-        if (ms%1000==999) assert(l==want[ms/1000]);
-        if (ms>=4000 && ms<4060) assert(!l);
-        if (ms>=4060) assert(l>last && l-last<=3400);
-        last=l;
-    }
-    // At 0.5 percentage points/ms, first reach 100% after 150 packets.
-    assert(fullMs[0]==851 && fullMs[1]==801 && fullMs[2]==601 && fullMs[3]==201);
     playMode=false;
-    setMix((SoundSettings){100,false,3});
+    setMix((SoundSettings){100,false});
     resetOutput();
     for (unsigned ms=0;ms<2600;ms++) {
         pcmFeed(input,48,&q);
@@ -193,6 +172,27 @@ static void boostPlayback(void) {
         int v=read24(buf);
         if (ms<600) assert(v>=-166000 && v<=166000);
         else assert(v>=0 && v<=664000);
+    }
+}
+// The selected game maximum is ten times the unboosted 0.2.2 output.
+// Use a quiet stereo pair to avoid engaging the limiter.
+static void singleSlider(void) {
+    playMode=true;
+    setVolume(100);
+    resetOutput();
+    uint8_t packet[288]={0};
+    for (unsigned ms=0;ms<2100;ms++) {
+        // 1000 and -500 in signed 24-bit, little endian.
+        packet[0]=0xe8; packet[1]=3; packet[2]=0;
+        packet[3]=12; packet[4]=254; packet[5]=255;
+        applyVolume(packet,false);
+    }
+    assert(read24(packet)==40000 && read24(packet+3)==-20000);
+    for (int v=100;v>=0;v--) {
+        setVolume((unsigned)v);
+        packet[0]=0xe8; packet[1]=3; packet[2]=0;
+        applyVolume(packet,false);
+        assert(read24(packet)==400*v);
     }
 }
 int main(void) {
@@ -248,6 +248,7 @@ int main(void) {
     }
     outputTrial();
     liveVolume();
-    boostPlayback();
+    diagnosticMaximum();
+    singleSlider();
     puts("Audible feed required, silence timeout, 48kHz, teardown and 30s reference trial passed.");
 }

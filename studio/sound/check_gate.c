@@ -34,7 +34,7 @@ static bool waitMs(unsigned ms) {
         if (fault==Stale) s.tick=550; // Fresh at 7500 ms, stale at 7560.
         if (fault==ReplaceStatus || fault==Both || fault==Disconnect || fault==Stale)
             writeSample("status",&s,sizeof s);
-        if (fault==ReplaceMix) assert(writeSettings("control.ini",(SoundSettings){100,false,3}));
+        if (fault==ReplaceMix) assert(writeSettings("control.ini",(SoundSettings){100,false}));
     }
     return true;
 }
@@ -47,11 +47,11 @@ static const char *pollFiles(enum Fault f) {
 }
 static void fileRecovery(Status s) {
     sample=s;
-    assert(writeSettings("control.ini",(SoundSettings){100,false,3}));
+    assert(writeSettings("control.ini",(SoundSettings){100,false}));
     assert(!unlink("status"));
     assert(!pollFiles(ReplaceStatus));
     assert(elapsed==60 && stats.statusRecovered==1 && stats.statusErrno==ENOENT);
-    assert(!mix.muted && mix.volume==100 && mix.boost==3);
+    assert(!mix.muted && mix.volume==100);
 
     writeSample("status",&s,sizeof s-1);
     assert(!pollFiles(ReplaceStatus) && elapsed==60);
@@ -72,7 +72,7 @@ static void fileRecovery(Status s) {
 
     writeSample("control.ini","bo",2);
     assert(!pollFiles(ReplaceMix) && elapsed==60);
-    assert(!mix.muted && mix.volume==100 && mix.boost==3 && stats.settingsRecovered==1);
+    assert(!mix.muted && mix.volume==100 && stats.settingsRecovered==1);
     writeSample("control.ini","bo",2);
     assert(!strcmp(pollFiles(Stop),"stop_flag") && elapsed==20);
     assert(!unlink("stop"));
@@ -83,10 +83,10 @@ static void fileRecovery(Status s) {
     // Losing a previously seen file may not unmute a stream.
     assert(monitorSettings("control.ini",&stats,&mix)==MixMissing && mix.muted);
     assert(stats.settingsErrno==ENOENT);
-    assert(!pollFiles(Persistent) && !mix.muted && mix.volume==25 && !mix.boost);
+    assert(!pollFiles(Persistent) && !mix.muted && mix.volume==2);
     const char *bad="boost=9\nvolume=100\nmute=0\n";
     writeSample("control.ini",bad,strlen(bad));
-    assert(!pollFiles(Persistent) && mix.muted && !mix.boost && !elapsed);
+    assert(!pollFiles(Persistent) && mix.muted && !elapsed);
     assert(!unlink("control.ini"));
 }
 
@@ -94,32 +94,44 @@ static void checkReasons(Status s) {
     char dir[]="/tmp/studio-gate-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     SoundSettings cfg;
-    assert(readSettings("control.ini",&cfg) && cfg.volume==25 && !cfg.muted && !cfg.boost);
+    assert(readSettings("control.ini",&cfg) && cfg.volume==2 && !cfg.muted);
     const char *old="volume=100\nmute=0\n";
     writeSample("control.ini",old,strlen(old));
-    assert(readSettings("control.ini",&cfg) && cfg.volume==100 && !cfg.muted && !cfg.boost);
+    assert(readSettings("control.ini",&cfg) && cfg.volume==10 && !cfg.muted);
     const char *loud="boost=3\nvolume=100\nmute=0\n";
     writeSample("control.ini",loud,strlen(loud));
+    assert(readSettings("control.ini",&cfg) && cfg.volume==80 && !cfg.muted);
+    const char *current="scale=20\nvolume=100\nmute=0\n";
+    writeSample("control.ini",current,strlen(current));
     assert(readSettings("control.ini",&cfg) && cfg.volume==100 && !cfg.muted);
-    assert(cfg.boost==3);
     const char *bad="boost=4\nvolume=100\nmute=0\n";
     writeSample("control.ini",bad,strlen(bad));
-    assert(!readSettings("control.ini",&cfg) && cfg.muted && !cfg.boost);
-    assert(!writeSettings("control.ini",(SoundSettings){100,false,4}));
-    for (size_t i=0;i<strlen(loud);i++) {
-        writeSample("control.ini",loud,i);
+    assert(!readSettings("control.ini",&cfg) && cfg.muted);
+    const char *formats[]={loud,current,old};
+    for (size_t j=0;j<3;j++) for (size_t i=0;i<strlen(formats[j]);i++) {
+        writeSample("control.ini",formats[j],i);
         assert(!readSettings("control.ini",&cfg) && cfg.muted);
     }
     for (unsigned b=0;b<=3;b++) for (unsigned n=0;n<=100;n+=5) {
-        assert(writeSettings("control.ini",(SoundSettings){n,true,b}));
-        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.boost==b && cfg.muted);
-        assert(writeSettings("control.ini",(SoundSettings){n,false,b}));
-        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.boost==b && !cfg.muted);
+        char legacy[40];
+        int bytes=snprintf(legacy,sizeof legacy,"boost=%u\nvolume=%03u\nmute=1\n",b,n);
+        writeSample("control.ini",legacy,bytes);
+        assert(readSettings("control.ini",&cfg) && cfg.muted);
+        unsigned oldGain=n*(1u<<b);
+        assert(cfg.volume*10<=oldGain && oldGain-cfg.volume*10<10);
     }
-    assert(!writeSettings("control.ini",(SoundSettings){101,false,0}));
+    for (unsigned n=0;n<=100;n++) {
+        assert(writeSettings("control.ini",(SoundSettings){n,true}));
+        assert(readSettings("control.ini",&cfg) && cfg.volume==n && cfg.muted);
+        assert(writeSettings("control.ini",(SoundSettings){n,false}));
+        assert(readSettings("control.ini",&cfg) && cfg.volume==n && !cfg.muted);
+    }
+    assert(!writeSettings("control.ini",(SoundSettings){101,false}));
     const char *junk[]={"","volume=090\n","volume=101\nmute=0\n","volume=000\nmute=2\n",
-                        "volume=050\nmute=1\nextra","volume=-01\nmute=0\n"};
-    for (int k=0;k<6;k++) {
+                        "volume=050\nmute=1\nextra","volume=-01\nmute=0\n",
+                        "scale=21\nvolume=100\nmute=0\n","scale=20\nvolume=101\nmute=0\n",
+                        "scale=20\nvolume=100\nmute=0\nx","volume=091\nmute=0\n"};
+    for (size_t k=0;k<sizeof junk/sizeof junk[0];k++) {
         writeSample("control.ini",junk[k],strlen(junk[k]));
         assert(!readSettings("control.ini",&cfg) && cfg.muted);
     }

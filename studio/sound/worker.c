@@ -231,22 +231,21 @@ int main(void) {
         if (fd>=0 || errno!=EEXIST) break;
     }
     if (fd<0) return 0;
-    const char banner[]="Studio Sound 0.2.2 manual session\n";
+    const char banner[]="Studio Sound 0.2.3 manual session\n";
     logging=write(fd,banner,sizeof(banner)-1)==(ssize_t)(sizeof(banner)-1);
     SoundSettings settings;
     monitorSettings(SOUND_SETTINGS,&fileStats,&settings);
     setMix(settings);
     unsigned initial=atomic_load(&targetVolume);
-    recordLab("mode=%s initial_level=%u initial_boost_db=%u",
-              playMode ? "game" : "test",initial&255,(initial>>8)*6);
+    recordLab("mode=%s initial_level=%u",
+              playMode ? "game" : "test",initial);
     bool ok=logging && live() && runSession();
     recordLab("level=%u changes=%u muted_ms=%u active_ms=%u read_errors=%u drain=%d",
               lastVolume,volumeChanges,mutedMs,activeMs,fileStats.settingsErrors,(int)shouldDrain());
     recordLab("status_errors=%u status_recovered=%u status_errno=%d",
               fileStats.statusErrors,fileStats.statusRecovered,fileStats.statusErrno);
     recordLab("settings_recovered=%u settings_errno=%d",fileStats.settingsRecovered,fileStats.settingsErrno);
-    if (playMode) recordLab("boost_db=%u full_ms_0=%u full_ms_6=%u full_ms_12=%u full_ms_18=%u",
-                            lastBoost*6,fullMs[0],fullMs[1],fullMs[2],fullMs[3]);
+    if (playMode) recordLab("max_gain_db=20 full_ms_20=%u",fullMs);
     recordLab("main_issue=%s monitor_issue=%s power_ack=%08X",
               main_issue ? main_issue : "none",monitor_issue ? monitor_issue : "none",power_ack_rc);
     recordLab("ok=%d step=%u hz=%u completed=%u idle=%d halted=%d frames=%u peak=%u dropped=%u silence=%u",

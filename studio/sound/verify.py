@@ -21,8 +21,9 @@ if len(sys.argv)>1:
         pos=struct.unpack_from('<I',app,24)[0]
         assert app[pos:pos+4]==b'ASET'
         meta=pos+struct.unpack_from('<Q',app,pos+24)[0]
-        assert app[meta:meta+13]==b'Studio Sound\0' and app[meta+0x3060:meta+0x3066]==b'0.2.2\0'
-    assert b'/control.ini' in overlay.read_bytes() and b'Game boost' in overlay.read_bytes()
+        assert app[meta:meta+13]==b'Studio Sound\0' and app[meta+0x3060:meta+0x3066]==b'0.2.3\0'
+    assert b'/control.ini' in overlay.read_bytes() and b'100% = +20 dB' in overlay.read_bytes()
+    assert b'Game boost' not in overlay.read_bytes()
     raw=module.read_bytes()
     magic,n,sz,_=struct.unpack_from('<4s3I',raw)
     assert magic==b'PFS0' and n==2

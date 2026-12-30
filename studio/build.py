@@ -62,7 +62,7 @@ for p in (process,launch,audio_stage):
 run(tools/"elf2nso",worker,audio_stage/"main")
 run(tools/"npdmtool","sound/config.json",audio_stage/"main.npdm")
 run(tools/"build_pfs0",audio_stage,process/"exefs.nsp")
-run(tools/"nacptool","--create","Studio Sound","Switchlens fork","0.2.2",root/"sound.nacp")
+run(tools/"nacptool","--create","Studio Sound","Switchlens fork","0.2.3",root/"sound.nacp")
 run(tools/"elf2nro",launcher,launch/"StudioSound.nro","--icon="+str(nx/"default_icon.jpg"),
     "--nacp="+str(root/"sound.nacp"))
 overlay=audio/"switch/.overlays/StudioSound.ovl"

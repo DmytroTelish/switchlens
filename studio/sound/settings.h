@@ -6,13 +6,18 @@
 #include <string.h>
 
 #define SOUND_SETTINGS "sdmc:/switch/StudioSound/control.ini"
-typedef struct { unsigned volume; bool muted; unsigned boost; } SoundSettings;
-enum { DefaultVolume=25, BoostSize=8, LegacySize=sizeof("volume=025\nmute=0\n")-1, SettingsSize=BoostSize+LegacySize };
+#define SOUND_SCALE "scale=20\n"
+typedef struct { unsigned volume; bool muted; } SoundSettings;
+enum {
+    DefaultVolume=2, GameScale=10,
+    LegacySize=sizeof("volume=025\nmute=0\n")-1,
+    BoostSize=sizeof("boost=3\n")-1+LegacySize,
+    SettingsSize=sizeof(SOUND_SCALE)-1+LegacySize
+};
 
 // A truncated or malformed update must never become a volume increase.
 typedef enum { MixOk, MixMissing, MixIncomplete, MixInvalid } MixRead;
 static inline MixRead readMix(const char *path,SoundSettings *out) {
-    out->boost=0;
     out->volume=DefaultVolume;
     out->muted=true;
     errno=0;
@@ -27,14 +32,17 @@ static inline MixRead readMix(const char *path,SoundSettings *out) {
         return MixIncomplete;
     }
     errno=0;
-    if (n<LegacySize || (n<SettingsSize && !memcmp(b,"boost=",6))) return MixIncomplete;
-    // 0.2.0 has no prefix. A partial boosted record cannot become a
-    // legacy record, even if truncated to exactly the old byte length.
-    unsigned boost=0;
-    if (n==SettingsSize) {
-        if (memcmp(b,"boost=",6) || b[6]<'0' || b[6]>'3' || b[7]!='\n') return MixInvalid;
-        boost=b[6]-'0';
-        b+=BoostSize;
+    if (n<LegacySize) return MixIncomplete;
+    unsigned legacyGain=1;
+    if (!memcmp(b,"scale=",6)) {
+        if (n<SettingsSize) return MixIncomplete;
+        if (n!=SettingsSize || memcmp(b,SOUND_SCALE,sizeof(SOUND_SCALE)-1)) return MixInvalid;
+        b+=sizeof(SOUND_SCALE)-1;
+    } else if (!memcmp(b,"boost=",6)) {
+        if (n<BoostSize) return MixIncomplete;
+        if (n!=BoostSize || b[6]<'0' || b[6]>'3' || b[7]!='\n') return MixInvalid;
+        legacyGain=1u<<(b[6]-'0');
+        b+=BoostSize-LegacySize;
     } else if (n!=LegacySize) return MixInvalid;
     if (memcmp(b,"volume=",7) ||
         memcmp(b+10,"\nmute=",6) || (b[16]!='0' && b[16]!='1') || b[17]!='\n') return MixInvalid;
@@ -43,8 +51,12 @@ static inline MixRead readMix(const char *path,SoundSettings *out) {
         if (b[i]<'0' || b[i]>'9') return MixInvalid;
         v=v*10+(unsigned)(b[i]-'0');
     }
-    if (v>100 || v%5) return MixInvalid;
-    out->boost=boost;
+    if (v>100) return MixInvalid;
+    // Convert legacy 5% levels once, rounding down. No second gain control.
+    if (n!=SettingsSize) {
+        if (v%5) return MixInvalid;
+        v=v*legacyGain/GameScale;
+    }
     out->volume=v;
     out->muted=b[16]=='1';
     return MixOk;
@@ -57,11 +69,11 @@ static inline bool readSettings(const char *path,SoundSettings *out) {
 }
 
 static inline bool writeSettings(const char *path,SoundSettings s) {
-    if (s.boost>3 || s.volume>100 || s.volume%5) return false;
+    if (s.volume>100) return false;
     FILE *fp=fopen(path,"wb");
     if (!fp) return false;
-    int n=fprintf(fp,"boost=%u\nvolume=%03u\nmute=%d\n",s.boost,s.volume,(int)s.muted);
+    int n=fprintf(fp,SOUND_SCALE "volume=%03u\nmute=%d\n",s.volume,(int)s.muted);
     SoundSettings check;
-    return !fclose(fp) && n==SettingsSize && readSettings(path,&check) &&
-           check.boost==s.boost && check.volume==s.volume && check.muted==s.muted;
+    return !fclose(fp) && n==SettingsSize && readMix(path,&check)==MixOk &&
+           check.volume==s.volume && check.muted==s.muted;
 }
